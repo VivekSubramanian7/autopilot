@@ -30,6 +30,6 @@ function Invoke-ApCli {
     foreach ($k in $ApCommands.Keys) { Write-Host ('  {0,-9}{1}' -f $k, $ApCommands[$k]) }
     return $(if ($Command -eq 'help') { 0 } else { 1 })
   }
-  Write-Host "autopilot: '$Command' isn't wired up yet"
+  Write-Host "autopilot: '$Command' isn't wired up yet (arguments: $($Arguments -join ' '))"
   return 1
 }

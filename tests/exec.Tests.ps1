@@ -10,8 +10,31 @@ Describe 'Invoke-ApExternal' {
     $r.StdOut.Trim() | Should -Be 'x1'
     $env:AP_T | Should -BeNullOrEmpty
   }
+  It 'passes InputText on stdin' {
+    $r = Invoke-ApExternal -Name 'pwsh' -Arguments @('-NoProfile','-Command','[Console]::In.ReadToEnd()') -InputText 'hello-in'
+    $r.StdOut.Trim() | Should -Be 'hello-in'
+  }
+  It 'honours WorkingDirectory' {
+    $d = (Resolve-Path $TestDrive).Path
+    $r = Invoke-ApExternal -Name 'pwsh' -Arguments @('-NoProfile','-Command','(Get-Location).Path') -WorkingDirectory $d
+    $r.StdOut.Trim() | Should -Be $d
+  }
+}
+Describe 'Invoke-ApInteractive' {
+  It 'returns the exit code' {
+    Invoke-ApInteractive -Name 'pwsh' -Arguments @('-NoProfile','-Command','exit 5') | Should -Be 5
+    Invoke-ApInteractive -Name 'pwsh' -Arguments @('-NoProfile','-Command','exit 0') | Should -Be 0
+  }
 }
 Describe 'Invoke-ApExternalJson' {
+  It 'returns parsed JSON on success' {
+    $j = Invoke-ApExternalJson -Name 'pwsh' -Arguments @('-NoProfile','-Command',"'{`"a`":1,`"b`":[`"x`"]}'")
+    $j.a | Should -Be 1
+    $j.b[0] | Should -Be 'x'
+  }
+  It 'throws ApExternalError on non-zero exit' {
+    { Invoke-ApExternalJson -Name 'pwsh' -Arguments @('-NoProfile','-Command','exit 2') } | Should -Throw -ErrorId 'ApExternalError'
+  }
   It 'throws on non-zero exit with redacted stderr' -Skip {   # -Skip until Task 2 (pre-flight F1)
     $e = { Invoke-ApExternalJson -Name 'pwsh' -Arguments @('-NoProfile','-Command','[Console]::Error.WriteLine("bad ghp_abcdefghijklmnopqrstuvwxyz1234"); exit 1') } |
       Should -Throw -ErrorId 'ApExternalError' -ExpectedMessage '*`[REDACTED`]*' -PassThru   # brackets escaped: unescaped they are a wildcard class (pre-flight F2)

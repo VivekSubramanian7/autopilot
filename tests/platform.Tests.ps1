@@ -20,5 +20,25 @@ Describe 'core has no OS checks' {
 }
 Describe 'help' {
   It 'lists every command' { $out = Invoke-ApCli -Command help -Arguments @() 6>&1 | Out-String
-    foreach ($c in 'setup','apply','doctor','test','run','resume','queue','lock','plan','scope','sweep','worktree','sandbox','map','state','help') { $out | Should -Match "\b$c\b" } }
+    foreach ($c in 'setup','apply','doctor','test','run','resume','queue','lock','plan','scope','sweep','worktree','sandbox','map','state','help') { $out | Should -Match "(?m)^\s+$c\s" } }
+  It 'returns 0 for help' { Invoke-ApCli -Command help -Arguments @() 6>$null | Should -Be 0 }
+  It 'returns 1 for an unknown command' { Invoke-ApCli -Command bogus -Arguments @() 6>$null | Should -Be 1 }
+}
+Describe 'autopilot.ps1 argument passing' {
+  BeforeAll { $script:ap = Join-Path $PSScriptRoot '../autopilot.ps1'; $env:AUTOPILOT_HOME = (New-Item -ItemType Directory -Path (Join-Path $TestDrive 'h')).FullName }
+  AfterAll { Remove-Item Env:AUTOPILOT_HOME -ErrorAction SilentlyContinue }
+  It 'does not let -v or -c hijack help' {
+    $out = & pwsh -NoProfile -File $script:ap help -v -c | Out-String
+    $LASTEXITCODE | Should -Be 0
+    $out | Should -Match '(?m)^\s+setup\s'
+  }
+  It 'passes flags after -- to Invoke-ApCli unchanged' {
+    $out = & pwsh -NoProfile -File $script:ap sandbox run 12 -- echo -v hi -c | Out-String
+    $out | Should -Match 'arguments: run 12 -- echo -v hi -c'
+  }
+  It 'does not bind -c to -Command' {
+    $out = & pwsh -NoProfile -File $script:ap run --dry-run -c x | Out-String
+    $out | Should -Match "'run'"
+    $out | Should -Match 'arguments: --dry-run -c x'
+  }
 }
