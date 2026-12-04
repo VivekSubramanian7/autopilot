@@ -81,6 +81,10 @@ Describe 'Get-ApPlanFromComments' {
     $r.Stories.Count | Should -Be 1
     $r.Stories[0].DependsOn | Should -Be @('s0')
   }
+  It 'flags an all-blank touch list at parse time' {
+    $r = Get-ApPlanFromComments -Comments @(Cm (PlanBody "stories:`n  - {id: s1, title: t, priority: p1, size: s, touch: ['']}"))
+    $r.Errors.Path | Should -Contain 'stories[0].touch'
+  }
   It 'accepts a scalar touch as a one-item list' {
     $r = Get-ApPlanFromComments -Comments @(Cm (PlanBody "stories:`n  - {id: s1, title: t, priority: p1, size: s, touch: a.ts}"))
     $r.Errors.Count | Should -Be 0
@@ -139,6 +143,15 @@ Describe 'Test-ApPlan' {
   It 'flags a literal whose parent folder does not exist' {
     (Validate @((Story 's1' @{ Touch = [string[]]@('src/a.ts', 'nope/dir/x.ts') }))).Path | Should -Be @('stories[0].touch[1]')
   }
+  It 'rejects a literal that is an existing folder' {
+    (Validate @((Story 's1' @{ Touch = [string[]]@('src') }))).Path | Should -Be @('stories[0].touch[0]')
+  }
+  It 'rejects malformed touch entry <p>' -ForEach @(
+    @{ p = 'src/billing/' }, @{ p = 'src/**/' }, @{ p = '' }, @{ p = '   ' }, @{ p = '/etc/x' }, @{ p = 'src\a.ts' }, @{ p = '../a.ts' }, @{ p = 'src/../a.ts' }
+    @{ p = './src/a.ts' }, @{ p = 'src//a.ts' }, @{ p = 'src/{a,b}.ts' }, @{ p = 'src/?.ts' }, @{ p = 'src/[ab].ts' }, @{ p = 'src/a}.ts' }
+  ) {
+    (Validate @((Story 's1' @{ Touch = [string[]]@('src/a.ts', $p) }))).Path | Should -Be @('stories[0].touch[1]')
+  }
   It 'accepts a new root-level file (F57)' {
     Validate @((Story 's1' @{ Touch = [string[]]@('autopilot-test.md') })) | Should -BeNullOrEmpty
   }
@@ -177,6 +190,9 @@ Describe 'Test-ApPathOverlap' {
     @{ a = '**/*.ts';          b = 'src/x.ts';             o = $true }
     @{ a = '*.md';             b = 'docs/x.md';            o = $false }
     @{ a = 'src/a.ts';         b = 'src/a.tsx';            o = $false }
+    @{ a = 'src/billing';      b = 'src/billing/x.ts';     o = $true }
+    @{ a = 'src/billing/';     b = 'src/billing/x.ts';     o = $true }
+    @{ a = 'src/bill';         b = 'src/billing/x.ts';     o = $false }
   ) {
     Test-ApPathOverlap $a $b | Should -Be $o
     Test-ApPathOverlap $b $a | Should -Be $o

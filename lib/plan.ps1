@@ -42,7 +42,7 @@ function ConvertFrom-ApPlanStory($Raw, [int]$Index, [System.Collections.Generic.
   if (-not $story.Title) { $Errors.Add((New-ApPlanError "$at.title" 'Missing required field: title.')) }
   if ($story.Priority -cnotin 'p0', 'p1', 'p2') { $Errors.Add((New-ApPlanError "$at.priority" "priority must be p0, p1 or p2 (got '$($story.Priority)').")) }
   if ($story.Size -cnotin 's', 'm', 'l') { $Errors.Add((New-ApPlanError "$at.size" "size must be s, m or l (got '$($story.Size)').")) }
-  if ($story.Touch.Count -eq 0) { $Errors.Add((New-ApPlanError "$at.touch" 'touch must list at least one path.')) }
+  if (@($story.Touch | Where-Object { $_.Trim() }).Count -eq 0) { $Errors.Add((New-ApPlanError "$at.touch" 'touch must list at least one path.')) }
   $story
 }
 
@@ -157,15 +157,33 @@ function ConvertTo-ApGlobRegex([string]$Glob) {
 }
 
 function Test-ApPathOverlap {
-  param([Parameter(Mandatory, Position = 0)][string]$A, [Parameter(Mandatory, Position = 1)][string]$B)
+  param([Parameter(Mandatory, Position = 0)][AllowEmptyString()][string]$A, [Parameter(Mandatory, Position = 1)][AllowEmptyString()][string]$B)
+  if (-not $A.Trim() -or -not $B.Trim()) { return $true }   # malformed: err towards overlap
   $aGlob = $A.Contains('*'); $bGlob = $B.Contains('*')
-  if (-not $aGlob -and -not $bGlob) { return [bool]($A -ceq $B) }
+  if (-not $aGlob -and -not $bGlob) {
+    if ($A -ceq $B) { return $true }
+    # defence in depth: a folder written as a literal ('src/billing' or 'src/billing/') covers what is inside it
+    $dirA = if ($A.EndsWith('/')) { $A } else { "$A/" }
+    $dirB = if ($B.EndsWith('/')) { $B } else { "$B/" }
+    return [bool]($B.StartsWith($dirA, [StringComparison]::Ordinal) -or $A.StartsWith($dirB, [StringComparison]::Ordinal))
+  }
   if ($aGlob -xor $bGlob) {
     $glob, $lit = if ($aGlob) { $A, $B } else { $B, $A }
     return [bool]([regex]::IsMatch($lit, (ConvertTo-ApGlobRegex $glob), [Text.RegularExpressions.RegexOptions]::CultureInvariant))
   }
   $pa = Get-ApStaticPrefix $A; $pb = Get-ApStaticPrefix $B
   [bool]($pa.StartsWith($pb, [StringComparison]::Ordinal) -or $pb.StartsWith($pa, [StringComparison]::Ordinal))
+}
+
+# Returns a message when a touch entry is malformed, else $null.
+function Get-ApTouchShapeError([string]$Path) {
+  if (-not $Path.Trim()) { return 'A touch path must not be empty.' }
+  if ($Path -ne $Path.Trim()) { return "Path '$Path' must not have leading or trailing whitespace." }
+  if ($Path.StartsWith('/') -or $Path.Contains('\')) { return "Path '$Path' must be repo-relative with forward slashes." }
+  if ($Path -match '[?\[\]{}]') { return "Path '$Path' uses an unsupported glob character; only * and ** are allowed." }
+  if ($Path.EndsWith('/')) { return "Path '$Path' must not end with '/'; use a file path or a glob such as 'folder/**'." }
+  if (@($Path -split '/' | Where-Object { $_ -in '', '.', '..' }).Count -gt 0) { return "Path '$Path' must not contain empty, '.' or '..' segments." }
+  $null
 }
 
 function Test-ApPlan {
@@ -205,15 +223,15 @@ function Test-ApPlan {
     }
     for ($j = 0; $j -lt @($s.Touch).Count; $j++) {
       $p = $s.Touch[$j]; $tp = "$at.touch[$j]"
-      if ($p.StartsWith('/') -or $p.Contains('\') -or (($p -split '/') -contains '..')) {
-        $errors.Add((New-ApPlanError $tp "Path '$p' must be repo-relative with forward slashes and no '..'.")); continue
-      }
+      $shape = Get-ApTouchShapeError $p
+      if ($shape) { $errors.Add((New-ApPlanError $tp $shape)); continue }
       if ($p.Contains('*')) {
         $prefix = Get-ApStaticPrefix $p
         $folder = if ($prefix.Contains('/')) { $prefix.Substring(0, $prefix.LastIndexOf('/')) } else { '' }
         if ($folder -and -not $folders.Contains($folder)) { $errors.Add((New-ApPlanError $tp "Glob '$p' is under folder '$folder', which does not exist.")) }
       } else {
         $parent = if ($p.Contains('/')) { $p.Substring(0, $p.LastIndexOf('/')) } else { '' }
+        if ($folders.Contains($p)) { $errors.Add((New-ApPlanError $tp "Path '$p' is a folder; use '$p/**' to touch everything in it.")); continue }
         if (-not $files.Contains($p) -and $parent -and -not $folders.Contains($parent)) {
           $errors.Add((New-ApPlanError $tp "Path '$p' does not exist and neither does its folder '$parent'."))
         }
