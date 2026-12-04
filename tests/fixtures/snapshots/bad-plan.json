@@ -1,0 +1,3 @@
+{"Repo":"o/r",
+ "Issues":[{"Number":41,"Title":"Billing rounding","Labels":["agent","agent:planned"],"CreatedAt":"2026-12-02T08:00:00Z","UpdatedAt":"2026-12-03T09:00:00Z",
+  "Comments":[{"Author":"octo","Body":"<!-- autopilot:plan -->\n```yaml\nstories:\n  - id: s1\n    title: Round half up\n    priority: p9\n    size: s\n    touch:\n      - src/nowhere/x.ts\n```","CreatedAt":"2026-12-03T09:00:00Z"}]}]}

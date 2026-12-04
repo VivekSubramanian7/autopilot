@@ -1,0 +1,5 @@
+{"Repo":"o/r",
+ "Issues":[{"Number":42,"Title":"Make it faster","Labels":["agent","agent:needs-info"],"CreatedAt":"2026-12-02T08:00:00Z","UpdatedAt":"2026-12-03T10:00:00Z",
+  "Comments":[
+   {"Author":"octo","Body":"<!-- autopilot:note -->\nWhich page is slow?","CreatedAt":"2026-12-03T09:00:00Z"},
+   {"Author":"human","Body":"The invoice list.","CreatedAt":"2026-12-03T10:00:00Z"}]}]}

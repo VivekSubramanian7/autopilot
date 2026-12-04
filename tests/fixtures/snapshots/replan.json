@@ -1,0 +1,3 @@
+{"Repo":"o/r",
+ "Issues":[{"Number":43,"Title":"Split settings","Labels":["agent","agent:planned","agent:replan"],"CreatedAt":"2026-12-02T08:00:00Z","UpdatedAt":"2026-12-03T10:00:00Z",
+  "Comments":[{"Author":"octo","Body":"<!-- autopilot:plan -->\n```yaml\nstories:\n  - id: s1\n    title: Move settings\n    priority: p1\n    size: s\n    touch:\n      - src/a.ts\n```","CreatedAt":"2026-12-03T09:00:00Z"}]}]}

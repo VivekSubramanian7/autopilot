@@ -1,0 +1,7 @@
+{"Repo":"o/r","HasWorkflows":true,
+ "PullRequests":[
+  {"Number":90,"HeadRef":"agent/s0","Labels":["autopilot"],"CreatedAt":"2026-12-01T10:00:00Z","Checks":[{"Name":"test","Conclusion":"FAILURE"}],"Commits":[{"Oid":"s0","Date":"2026-12-03T10:00:00Z","IsAgent":true}]},
+  {"Number":91,"HeadRef":"agent/s1","BaseRef":"develop","CreatedAt":"2026-12-01T11:00:00Z","Checks":[{"Name":"test","Conclusion":"FAILURE"}],"Commits":[{"Oid":"s1","Date":"2026-12-03T10:00:00Z","IsAgent":true}]},
+  {"Number":92,"HeadRef":"agent/s2","IsDraft":true,"CreatedAt":"2026-12-01T12:00:00Z","Checks":[{"Name":"test","Conclusion":"FAILURE"}],"Commits":[{"Oid":"s2","Date":"2026-12-03T10:00:00Z","IsAgent":true}]},
+  {"Number":93,"HeadRef":"agent/s3","Author":"app/dependabot","CreatedAt":"2026-12-01T13:00:00Z","Checks":[{"Name":"test","Conclusion":"FAILURE"}],"Commits":[{"Oid":"s3","Date":"2026-12-03T10:00:00Z","IsAgent":true}]},
+  {"Number":94,"HeadRef":"agent/s4","CreatedAt":"2026-12-01T14:00:00Z","Checks":[{"Name":"test","Conclusion":"FAILURE"}],"Commits":[{"Oid":"s4","Date":"2026-12-03T10:00:00Z","IsAgent":true}]}]}

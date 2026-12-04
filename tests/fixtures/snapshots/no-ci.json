@@ -1,0 +1,5 @@
+{"Repo":"o/r","HasWorkflows":false,
+ "PullRequests":[
+  {"Number":25,"HeadRef":"agent/docs-typo","Labels":["ship-it"],"CreatedAt":"2026-12-02T10:00:00Z",
+   "Commits":[{"Oid":"n1","Date":"2026-12-02T10:00:00Z","IsAgent":true}],
+   "Comments":[{"Author":"octo","Body":"<!-- autopilot:note -->\ndone","CreatedAt":"2026-12-02T10:10:00Z"}]}]}

@@ -1,0 +1,9 @@
+{"Repo":"o/r","HasWorkflows":true,
+ "PullRequests":[
+  {"Number":20,"HeadRef":"feature/fork-red","IsCrossRepository":true,"Author":"stranger","CreatedAt":"2026-12-01T10:00:00Z","BehindBy":2,
+   "Checks":[{"Name":"test","Conclusion":"FAILURE"}],
+   "Commits":[{"Oid":"f1","Date":"2026-12-02T10:00:00Z","IsAgent":false}],
+   "Comments":[{"Author":"human","Body":"can you fix the tests?","CreatedAt":"2026-12-03T09:00:00Z"}]},
+  {"Number":21,"HeadRef":"feature/fork-green","IsCrossRepository":true,"Author":"stranger","Labels":["ship-it"],"CreatedAt":"2026-12-02T10:00:00Z",
+   "Checks":[{"Name":"test","Conclusion":"SUCCESS"}],
+   "Commits":[{"Oid":"f2","Date":"2026-12-02T10:00:00Z","IsAgent":false}]}]}

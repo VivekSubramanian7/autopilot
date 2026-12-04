@@ -1,0 +1,11 @@
+{"Repo":"o/r","HasWorkflows":false,
+ "PullRequests":[
+  {"Number":100,"HeadRef":"feature/a","Author":"human","CreatedAt":"2026-12-01T10:00:00Z","Commits":[{"Oid":"r0","Date":"2026-12-03T10:00:00Z","IsAgent":false}]},
+  {"Number":101,"HeadRef":"feature/b","Author":"human","CreatedAt":"2026-12-01T11:00:00Z","Commits":[{"Oid":"r1","Date":"2026-12-03T10:00:00Z","IsAgent":false}],
+   "Comments":[
+    {"Author":"octo","Body":"<!-- autopilot:review -->\nTwo nits inline.","CreatedAt":"2026-12-03T11:00:00Z","Kind":"review"},
+    {"Author":"octo","Body":"Prefer a guard clause here.","CreatedAt":"2026-12-03T11:00:00Z","Kind":"inline"},
+    {"Author":"octo","Body":"<!-- autopilot:note -->\nreviewed","CreatedAt":"2026-12-03T11:01:00Z"},
+    {"Author":"human","Body":"","CreatedAt":"2026-12-03T12:00:00Z","Kind":"review"}]},
+  {"Number":102,"HeadRef":"feature/c","Author":"human","CreatedAt":"2026-12-01T12:00:00Z","Commits":[{"Oid":"r2","Date":"2026-12-03T10:00:00Z","IsAgent":false}],
+   "Comments":[{"Author":"octo","Body":"<!-- autopilot:review -->\nlooks fine","CreatedAt":"2026-12-03T09:00:00Z","Kind":"review"}]}]}

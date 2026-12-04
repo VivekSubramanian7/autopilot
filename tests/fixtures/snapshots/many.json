@@ -1,0 +1,5 @@
+{"Repo":"o/r","HasWorkflows":true,
+ "PullRequests":[
+  {"Number":83,"HeadRef":"agent/x3","CreatedAt":"2026-12-03T10:00:00Z","Checks":[{"Name":"test","Conclusion":"FAILURE"}],"Commits":[{"Oid":"x3","Date":"2026-12-03T10:00:00Z","IsAgent":true}]},
+  {"Number":81,"HeadRef":"agent/x1","CreatedAt":"2026-12-01T10:00:00Z","Checks":[{"Name":"test","Conclusion":"ERROR"}],"Commits":[{"Oid":"x1","Date":"2026-12-03T10:00:00Z","IsAgent":true}]},
+  {"Number":82,"HeadRef":"agent/x2","CreatedAt":"2026-12-02T10:00:00Z","Checks":[{"Name":"test","Conclusion":"CANCELLED"}],"Commits":[{"Oid":"x2","Date":"2026-12-03T10:00:00Z","IsAgent":true}]}]}

@@ -1,0 +1,13 @@
+{"Repo":"o/r","HasWorkflows":true,
+ "Issues":[
+  {"Number":50,"Title":"Checkout crash","Labels":["agent","agent:planned"],"CreatedAt":"2026-12-03T08:00:00Z","UpdatedAt":"2026-12-03T09:00:00Z",
+   "Comments":[{"Author":"octo","Body":"<!-- autopilot:plan -->\n```yaml\nstories:\n  - id: s1\n    title: Guard null cart\n    priority: p0\n    size: s\n    touch:\n      - src/a.ts\n```","CreatedAt":"2026-12-03T09:00:00Z"}]},
+  {"Number":52,"Title":"Tidy footer","Labels":["agent","agent:planned"],"CreatedAt":"2026-11-01T08:00:00Z","UpdatedAt":"2026-12-03T09:00:00Z",
+   "Comments":[{"Author":"octo","Body":"<!-- autopilot:plan -->\n```yaml\nstories:\n  - id: s1\n    title: Footer links\n    priority: p1\n    size: l\n    touch:\n      - src/b.ts\n```","CreatedAt":"2026-12-03T09:00:00Z"}]}],
+ "PullRequests":[
+  {"Number":51,"HeadRef":"agent/cleanup","CreatedAt":"2026-11-01T10:00:00Z","Files":[{"Path":"src/c.ts","Additions":1,"Deletions":1}],
+   "Checks":[{"Name":"test","Conclusion":"SUCCESS"}],
+   "Commits":[{"Oid":"c1","Date":"2026-12-02T10:00:00Z","IsAgent":true}],
+   "Comments":[
+    {"Author":"octo","Body":"<!-- autopilot:note -->\ndone","CreatedAt":"2026-12-02T10:10:00Z"},
+    {"Author":"human","Body":"this breaks the footer","CreatedAt":"2026-12-03T10:00:00Z","Kind":"review"}]}]}

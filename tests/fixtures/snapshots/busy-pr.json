@@ -1,0 +1,9 @@
+{"Repo":"o/r","HasWorkflows":true,
+ "PullRequests":[
+  {"Number":12,"HeadRef":"agent/fix-login","CreatedAt":"2026-12-01T10:00:00Z","UpdatedAt":"2026-12-03T11:00:00Z","BehindBy":3,
+   "Checks":[{"Name":"build","Conclusion":"SUCCESS"},{"Name":"test","Conclusion":"FAILURE","DetailsUrl":"https://github.com/o/r/actions/runs/1/job/2"}],
+   "Commits":[{"Oid":"a1","Date":"2026-12-03T10:00:00Z","IsAgent":true}],
+   "Comments":[
+    {"Author":"octo","Body":"<!-- autopilot:note -->\nfixed the login redirect","CreatedAt":"2026-12-03T10:05:00Z"},
+    {"Author":"octo","Body":"<!-- autopilot:summary -->\nrun summary","CreatedAt":"2026-12-03T10:30:00Z"},
+    {"Author":"human","Body":"please rename the helper","CreatedAt":"2026-12-03T11:00:00Z","Kind":"inline"}]}]}

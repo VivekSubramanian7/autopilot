@@ -1,0 +1,20 @@
+{"Repo":"o/r","HasWorkflows":true,
+ "PullRequests":[
+  {"Number":120,"HeadRef":"agent/f0","Labels":["agent:failed"],"CreatedAt":"2026-12-01T10:00:00Z","Checks":[{"Name":"test","Conclusion":"FAILURE"}],
+   "Commits":[{"Oid":"h0","Date":"2026-12-03T09:00:00Z","IsAgent":true}],
+   "Comments":[{"Author":"octo","Body":"<!-- autopilot:note -->\ngave up: flaky test","CreatedAt":"2026-12-03T10:00:00Z"}]},
+  {"Number":121,"HeadRef":"agent/f1","Labels":["agent:failed"],"CreatedAt":"2026-12-01T11:00:00Z","Checks":[{"Name":"test","Conclusion":"FAILURE"}],
+   "Commits":[{"Oid":"h1","Date":"2026-12-03T09:00:00Z","IsAgent":true}],
+   "Comments":[
+    {"Author":"octo","Body":"<!-- autopilot:note -->\ngave up","CreatedAt":"2026-12-03T10:00:00Z"},
+    {"Author":"human","Body":"the fixture moved, try again","CreatedAt":"2026-12-03T11:00:00Z"}]},
+  {"Number":122,"HeadRef":"agent/f2","Labels":["agent:failed"],"CreatedAt":"2026-12-01T12:00:00Z","Checks":[{"Name":"test","Conclusion":"FAILURE"}],
+   "Commits":[{"Oid":"h2","Date":"2026-12-03T09:00:00Z","IsAgent":true},{"Oid":"h3","Date":"2026-12-03T11:00:00Z","IsAgent":false}],
+   "Comments":[{"Author":"octo","Body":"<!-- autopilot:note -->\ngave up","CreatedAt":"2026-12-03T10:00:00Z"}]}],
+ "Issues":[
+  {"Number":124,"Title":"Retry me","Labels":["agent","agent:replan","agent:failed"],"CreatedAt":"2026-12-01T08:00:00Z","UpdatedAt":"2026-12-03T10:00:00Z",
+   "Comments":[{"Author":"octo","Body":"<!-- autopilot:note -->\nplanner failed","CreatedAt":"2026-12-03T10:00:00Z"}]},
+  {"Number":125,"Title":"Retry me too","Labels":["agent","agent:replan","agent:failed"],"CreatedAt":"2026-12-01T09:00:00Z","UpdatedAt":"2026-12-03T11:00:00Z",
+   "Comments":[
+    {"Author":"octo","Body":"<!-- autopilot:note -->\nplanner failed","CreatedAt":"2026-12-03T10:00:00Z"},
+    {"Author":"human","Body":"scope is only the API","CreatedAt":"2026-12-03T11:00:00Z"}]}]}

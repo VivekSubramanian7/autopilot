@@ -1,0 +1,6 @@
+{"Repo":"o/r","HasWorkflows":true,
+ "PullRequests":[
+  {"Number":26,"HeadRef":"agent/fix-api","CreatedAt":"2026-12-02T10:00:00Z",
+   "Checks":[{"Name":"test","Conclusion":"FAILURE"}],
+   "Commits":[{"Oid":"p1","Date":"2026-12-02T10:00:00Z","IsAgent":true},{"Oid":"p2","Date":"2026-12-04T11:55:00Z","IsAgent":false}],
+   "Comments":[{"Author":"octo","Body":"<!-- autopilot:note -->\ndone","CreatedAt":"2026-12-02T10:10:00Z"}]}]}
