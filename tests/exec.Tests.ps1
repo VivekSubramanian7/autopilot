@@ -35,7 +35,7 @@ Describe 'Invoke-ApExternalJson' {
   It 'throws ApExternalError on non-zero exit' {
     { Invoke-ApExternalJson -Name 'pwsh' -Arguments @('-NoProfile','-Command','exit 2') } | Should -Throw -ErrorId 'ApExternalError'
   }
-  It 'throws on non-zero exit with redacted stderr' -Skip {   # -Skip until Task 2 (pre-flight F1)
+  It 'throws on non-zero exit with redacted stderr' {
     $e = { Invoke-ApExternalJson -Name 'pwsh' -Arguments @('-NoProfile','-Command','[Console]::Error.WriteLine("bad ghp_abcdefghijklmnopqrstuvwxyz1234"); exit 1') } |
       Should -Throw -ErrorId 'ApExternalError' -ExpectedMessage '*`[REDACTED`]*' -PassThru   # brackets escaped: unescaped they are a wildcard class (pre-flight F2)
     $e.Exception.Message | Should -Not -Match 'ghp_'

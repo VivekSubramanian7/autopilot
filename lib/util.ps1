@@ -1,7 +1,66 @@
 #Requires -Version 7.4
-# Identity stub. Task 2 replaces this function (same file) with real secret redaction.
+$script:ApSecretPatterns = @(
+  'ghp_[A-Za-z0-9]{20,}'
+  'gho_[A-Za-z0-9]{20,}'
+  'ghs_[A-Za-z0-9]{20,}'
+  'github_pat_[A-Za-z0-9_]{20,}'
+  'sk-ant-[A-Za-z0-9_-]{20,}'
+  'Bearer\s+[A-Za-z0-9._-]{20,}'
+)
+$script:ApSecretRegex = [regex]::new('(?:' + ($script:ApSecretPatterns -join '|') + ')')
+
+function ConvertFrom-ApDuration {
+  [CmdletBinding()]
+  [OutputType([TimeSpan])]
+  param([Parameter(Mandatory)][string]$Value)
+  if ($Value -notmatch '^(\d+)(m|h|d)$') {
+    throw (New-ApError -Id 'ApConfigError' -Message "Invalid duration '$Value': expected a number followed by m, h or d (for example 15m, 2h, 7d).")
+  }
+  $n = [double]$Matches[1]
+  switch ($Matches[2]) {
+    'm' { [TimeSpan]::FromMinutes($n) }
+    'h' { [TimeSpan]::FromHours($n) }
+    'd' { [TimeSpan]::FromDays($n) }
+  }
+}
+
+function Merge-ApHashtable {
+  [CmdletBinding()]
+  [OutputType([System.Collections.Specialized.OrderedDictionary])]
+  param(
+    [Parameter(Mandatory)][System.Collections.IDictionary]$Base,
+    [Parameter(Mandatory)][System.Collections.IDictionary]$Override
+  )
+  $result = [ordered]@{}
+  foreach ($k in $Base.Keys) {
+    $v = $Base[$k]
+    $result[$k] = if ($v -is [System.Collections.IDictionary]) { Merge-ApHashtable -Base $v -Override @{} } else { $v }
+  }
+  foreach ($k in $Override.Keys) {
+    $v = $Override[$k]
+    if ($v -is [System.Collections.IDictionary] -and $result.Contains($k) -and $result[$k] -is [System.Collections.IDictionary]) {
+      $result[$k] = Merge-ApHashtable -Base $result[$k] -Override $v
+    } elseif ($v -is [System.Collections.IDictionary]) {
+      $result[$k] = Merge-ApHashtable -Base $v -Override @{}
+    } else {
+      $result[$k] = $v
+    }
+  }
+  $result
+}
+
+function Test-ApContainsSecret {
+  [CmdletBinding()]
+  [OutputType([bool])]
+  param([AllowNull()][AllowEmptyString()][string]$Text)
+  if ([string]::IsNullOrEmpty($Text)) { return $false }
+  $script:ApSecretRegex.IsMatch($Text)
+}
+
 function Protect-ApText {
   [CmdletBinding()]
+  [OutputType([string])]
   param([AllowNull()][AllowEmptyString()][string]$Text)
-  [string]$Text
+  if ([string]::IsNullOrEmpty($Text)) { return '' }
+  $script:ApSecretRegex.Replace($Text, '[REDACTED]')
 }
