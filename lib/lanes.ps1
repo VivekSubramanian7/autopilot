@@ -26,9 +26,25 @@ function Get-ApStoryWidenPaths {
 
 function Get-ApIssuePlan([hashtable]$Issue) { Get-ApPlanFromComments -Comments @($Issue.Comments) }
 
+function ConvertTo-ApTime($Text) {
+  $t = [DateTimeOffset]::MinValue
+  if ([DateTimeOffset]::TryParse([string]$Text, [cultureinfo]::InvariantCulture, [Globalization.DateTimeStyles]::AssumeUniversal, [ref]$t)) { $t } else { [DateTimeOffset]::MinValue }
+}
+
+# Failed notes about the story, and whether it is stopped: 2+ failures with the newest one newer than the newest human issue comment.
+# A human comment is any issue comment that is not an autopilot marker comment (plan, note, summary, review).
+function Get-ApStoryFailureState {
+  param([hashtable]$Issue, [hashtable]$Snapshot, [string]$StoryId)
+  $failed = @(Get-ApIssueStoryNotes $Issue $Snapshot $StoryId | Where-Object { $_.NoteAttrs['result'] -ceq 'failed' })
+  $human = @(@($Issue.Comments) | Where-Object { [string]$_.Body -notmatch '^\s*<!--\s*autopilot:' } | ForEach-Object { ConvertTo-ApTime $_.CreatedAt })
+  $h = if ($human.Count -gt 0) { ($human | Measure-Object -Maximum).Maximum } else { [DateTimeOffset]::MinValue }
+  $newest = if ($failed.Count -gt 0) { (@($failed | ForEach-Object { ConvertTo-ApTime $_.CreatedAt }) | Measure-Object -Maximum).Maximum } else { [DateTimeOffset]::MinValue }
+  @{ Failures = $failed.Count; Stopped = [bool]($failed.Count -ge 2 -and $newest -gt $h) }
+}
+
 function Get-ApInFlight {
   [CmdletBinding()]
-  param([Parameter(Mandatory)][hashtable]$Snapshot)
+  param([Parameter(Mandatory)][hashtable]$Snapshot, [string]$BranchPrefix = 'agent/')
   $repo = [string]$Snapshot.Repo
   $entries = [ordered]@{}   # '<issue>/<story>' (or 'pr#<n>') -> entry
   $add = {
@@ -60,12 +76,17 @@ function Get-ApInFlight {
     }
   }
 
-  # Open agent PRs the story list may not know about (an issue that lost its queue label still has work on a branch).
+  # Open story PRs the story list may not know about (an issue that lost its queue label still has work on a branch).
+  # The Autopilot-Story body line is the primary identity (independent of the branch prefix); the prefix is a second net.
   foreach ($pr in @($Snapshot.PullRequests)) {
     $head = if ($pr.ContainsKey('HeadRef')) { [string]$pr.HeadRef } else { [string]$pr.HeadRefName }
-    if (-not $head.StartsWith('agent/', [StringComparison]::Ordinal)) { continue }
+    $byBody = [string]$pr.Body -match '(?m)^Autopilot-Story:\s*#(\d+)/(\S+)'
+    if ($byBody) { $bi = [int]$Matches[1]; $bs = $Matches[2] }
+    $byHead = $BranchPrefix -and $head.StartsWith($BranchPrefix, [StringComparison]::Ordinal)
+    if (-not $byBody -and -not $byHead) { continue }
     $files = @(@($pr.Files) | ForEach-Object { if ($_ -is [System.Collections.IDictionary]) { $_.Path } else { [string]$_ } })
-    if ($head -match '^agent/issue-(\d+)-(s\d+)$') { & $add "$([int]$Matches[1])/$($Matches[2])" ([int]$Matches[1]) $Matches[2] 'open-pr' $files }
+    if ($byBody) { & $add "$bi/$bs" $bi $bs 'open-pr' $files }
+    elseif ($head -match ('^' + [regex]::Escape($BranchPrefix) + 'issue-(\d+)-(\S+)$')) { & $add "$([int]$Matches[1])/$($Matches[2])" ([int]$Matches[1]) $Matches[2] 'open-pr' $files }
     else { & $add "pr#$($pr.Number)" 0 '' 'open-pr' $files }
   }
 
@@ -92,7 +113,7 @@ function Select-ApRunnableStories {
     $repoConfig = Get-ApRepoConfig -Config $Config -Repo $snap.Repo
     $needApproval = [bool]$repoConfig['planning']['require_approval']
     $registry = Read-ApRegistry -Text $snap.RegistryText
-    $inFlight = @(Get-ApInFlight -Snapshot $snap)
+    $inFlight = @(Get-ApInFlight -Snapshot $snap -BranchPrefix ([string]$repoConfig['jobs']['issues_to_prs']['branch_prefix']))
     $busy = [System.Collections.Generic.List[hashtable]]::new()   # in-flight plus accepted: @{ Ref; Touch }
     foreach ($f in $inFlight) { $busy.Add(@{ Ref = "#$($f.Issue)/$($f.StoryId)"; Touch = $f.Touch }) }
     $flightKeys = @($inFlight | ForEach-Object { "$($_.Issue)/$($_.StoryId)" })
@@ -108,9 +129,9 @@ function Select-ApRunnableStories {
       foreach ($story in $plan.Stories) {
         if (@($prs | Where-Object { $_.StoryId -ceq $story.Id -and $_.State -in 'open', 'merged' }).Count -gt 0) { continue }
         if ($flightKeys -contains "$($issue.Number)/$($story.Id)") { continue }
-        $failures = @(Get-ApIssueStoryNotes $issue $snap $story.Id | Where-Object { $_.NoteAttrs['result'] -ceq 'failed' }).Count
+        $fs = Get-ApStoryFailureState $issue $snap $story.Id
         $candidates.Add(@{
-            Repo = $snap.Repo; Issue = $issue.Number; IssueLabels = @($issue.Labels); Story = $story; Failures = $failures
+            Repo = $snap.Repo; Issue = $issue.Number; IssueLabels = @($issue.Labels); Story = $story; Failures = $fs.Failures; Stopped = $fs.Stopped
             Created = [datetime]::Parse([string]$issue.CreatedAt, [cultureinfo]::InvariantCulture, [Globalization.DateTimeStyles]::AdjustToUniversal -bor [Globalization.DateTimeStyles]::AssumeUniversal)
             CreatedAt = [string]$issue.CreatedAt
             Merged = @($prs | Where-Object { $_.State -eq 'merged' } | ForEach-Object { $_.StoryId })
@@ -123,7 +144,7 @@ function Select-ApRunnableStories {
     foreach ($c in $ordered) {
       $s = $c.Story
       $info = @{ Repo = $c.Repo; Issue = $c.Issue; StoryId = $s.Id }
-      if ($c.Failures -ge 2) { & $wait $info 'failed-twice' @(); continue }
+      if ($c.Stopped) { & $wait $info 'failed-twice' @(); continue }
       if ($needApproval -and $c.IssueLabels -notcontains 'plan-ok') { & $wait $info 'approval' @(); continue }
       $unmet = @(@($s.DependsOn) | Where-Object { $c.Merged -cnotcontains $_ } | ForEach-Object { "#$($c.Issue)/$_" })
       if ($unmet.Count -gt 0) { & $wait $info 'deps' $unmet; continue }

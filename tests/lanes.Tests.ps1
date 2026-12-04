@@ -18,7 +18,7 @@ BeforeAll {
     }
     @{ Body = "<!-- autopilot:plan -->`n``````yaml`n$y``````"; Author = 'bot'; CreatedAt = '2026-12-01T00:05:00Z'; NoteAttrs = @{} }
   }
-  function script:Note([string]$Story, [hashtable]$Attrs) { @{ Body = '<!-- autopilot:note -->'; Author = 'bot'; CreatedAt = '2026-12-02T00:00:00Z'; NoteAttrs = (@{ story = $Story } + $Attrs) } }
+  function script:Note([string]$Story, [hashtable]$Attrs, [string]$At = '2026-12-02T00:00:00Z') { @{ Body = '<!-- autopilot:note -->'; Author = 'bot'; CreatedAt = $At; NoteAttrs = (@{ story = $Story } + $Attrs) } }
   function script:Issue([int]$N, $Stories, [string[]]$Labels = @('agent', 'agent:planned'), [string]$Created = '2026-12-01T09:00:00Z', $Extra = @()) {
     @{ Number = $N; Labels = $Labels; CreatedAt = $Created; Comments = @((Plan-Comment $Stories)) + @($Extra) }
   }
@@ -149,6 +149,39 @@ Describe 'Select-ApRunnableStories' {
     $r.Runnable.Count | Should -Be 0
     $r.Waiting[0].Reason | Should -Be 'failed-twice'
   }
+  Context 'failed-twice and human comments' {
+    BeforeAll {
+      function script:Failed2([object[]]$Extra) {
+        Issue 1 @(@{ id = 's1'; touch = @('src/a.ts') }) -Extra (@((Note 's1' @{ result = 'failed' } '2026-12-02T00:00:00Z'), (Note 's1' @{ result = 'failed' } '2026-12-03T00:00:00Z')) + $Extra)
+      }
+      function script:Human([string]$At, [string]$Body = 'please retry') { @{ Body = $Body; Author = 'dev'; CreatedAt = $At; NoteAttrs = @{} } }
+    }
+    It 'retries on the escalation model after a human comment, then stops again after a third failure' {
+      $r = Pick (Snap @(Failed2 @(Human '2026-12-04T00:00:00Z')))
+      Ids $r.Runnable | Should -Be @('1/s1')
+      $r.Runnable[0].Model | Should -Be 'opus'
+      $r3 = Pick (Snap @(Failed2 @((Human '2026-12-04T00:00:00Z'), (Note 's1' @{ result = 'failed' } '2026-12-05T00:00:00Z'))))
+      $r3.Runnable.Count | Should -Be 0
+      $r3.Waiting[0].Reason | Should -Be 'failed-twice'
+    }
+    It 'stays stopped when only agent plan, summary or note comments follow the failures' {
+      $agent = @(
+        @{ Body = "<!-- autopilot:summary -->`nx"; Author = 'bot'; CreatedAt = '2026-12-04T00:00:00Z'; NoteAttrs = @{} }
+        @{ Body = '<!-- autopilot:note plan=invalid -->'; Author = 'bot'; CreatedAt = '2026-12-04T01:00:00Z'; NoteAttrs = @{ plan = 'invalid' } }
+        (Plan-Comment @(@{ id = 's1'; touch = @('src/a.ts') }) | ForEach-Object { $_.CreatedAt = '2026-12-04T02:00:00Z'; $_ })
+      )
+      $r = Pick (Snap @(Failed2 $agent))
+      $r.Runnable.Count | Should -Be 0
+      $r.Waiting[0].Reason | Should -Be 'failed-twice'
+    }
+    It 'ignores a human comment that came before the failures' {
+      (Pick (Snap @(Failed2 @(Human '2026-12-01T12:00:00Z')))).Waiting[0].Reason | Should -Be 'failed-twice'
+    }
+    It 'compares instants, not strings, across time zones' {
+      # 2026-12-03T05:00+10:00 is 2026-12-02T19:00Z: before the second failure (12-03T00:00Z) although it sorts after as text
+      (Pick (Snap @(Failed2 @(Human '2026-12-03T05:00:00+10:00')))).Waiting[0].Reason | Should -Be 'failed-twice'
+    }
+  }
   It 'counts only failed notes about that story' {
     $i = Issue 1 @(@{ id = 's1'; touch = @('src/a.ts') }, @{ id = 's2'; touch = @('src/b.ts') }) -Extra @((Note 's1' @{ result = 'failed' }), (Note 's2' @{ result = 'done' }))
     $r = Pick (Snap @($i))
@@ -169,6 +202,25 @@ Describe 'Select-ApRunnableStories' {
     $pr = @{ Number = 5; HeadRef = 'agent/issue-9-s1'; Labels = @(); Comments = @(); Files = @(@{ Path = 'src/c.ts'; Additions = 1; Deletions = 0 }) }
     $r = Pick (Snap @(Issue 2 @(@{ id = 's1'; touch = @('src/c.ts') })) @() @($pr))
     $r.Waiting[0].Reason | Should -Be 'lane'
+  }
+  It 'finds an open story PR by its body line when the branch does not match the prefix' {
+    $pr = @{ Number = 5; HeadRef = 'someone/custom-branch'; Body = "Part of #9`nAutopilot-Story: #9/s1`n"; Labels = @(); Comments = @(); Files = @(@{ Path = 'src/c.ts'; Additions = 1; Deletions = 0 }) }
+    $f = @(Get-ApInFlight -Snapshot (Snap @() @() @($pr)))
+    $f.Count | Should -Be 1
+    $f[0].Issue | Should -Be 9
+    $f[0].StoryId | Should -Be 's1'
+    (Pick (Snap @(Issue 2 @(@{ id = 's1'; touch = @('src/c.ts') })) @() @($pr))).Waiting[0].Reason | Should -Be 'lane'
+  }
+  It 'honours a custom branch_prefix from the repo config' {
+    $pr = @{ Number = 5; HeadRef = 'bot/issue-9-s1'; Labels = @(); Comments = @(); Files = @(@{ Path = 'src/c.ts'; Additions = 1; Deletions = 0 }) }
+    @(Get-ApInFlight -Snapshot (Snap @() @() @($pr))).Count | Should -Be 0
+    $f = @(Get-ApInFlight -Snapshot (Snap @() @() @($pr)) -BranchPrefix 'bot/')
+    $f.Count | Should -Be 1
+    $f[0].Issue | Should -Be 9
+    $cfg = New-Cfg; $cfg.jobs.issues_to_prs.branch_prefix = 'bot/'
+    $cand = Issue 2 @(@{ id = 's1'; touch = @('src/c.ts') })
+    (Pick (Snap @($cand) @() @($pr)) $cfg).Waiting[0].Reason | Should -Be 'lane'
+    (Pick (Snap @($cand) @() @($pr))).Runnable.Count | Should -Be 1
   }
   It 'makes no story of an agent:working issue runnable, and holds its touch set (F17)' {
     $w = Issue 1 @(@{ id = 's1'; touch = @('src/a.ts') }, @{ id = 's2'; touch = @('src/b.ts') }) -Labels @('agent', 'agent:planned', 'agent:working')
