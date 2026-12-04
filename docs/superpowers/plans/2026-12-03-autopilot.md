@@ -2,26 +2,47 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** A one-line, guided PowerShell installer plus a YAML config that turns an always-on Windows 11 PC into a single Claude Code agent (run by a Cloudroom loop). At scheduled times the agent snapshots a queue of GitHub PRs and issues and works through it. Labeled issues first go to a **planner**, which posts a plan of small stories. Stories that could touch the same file never run at the same time (**lanes**), and each story gets its own PR. Each repo carries a **knowledge layer** (`CLAUDE.md`, `features.yaml`, feature cards), so workers don't re-learn the code.
+**Goal:** A one-line, guided installer plus a YAML config that turns an always-on computer into a single Claude Code agent: **a Mac now** (`install.sh`, runs started by launchd) or **a Windows 11 PC later** (`install.ps1`, runs started by a Cloudroom loop). At scheduled times the agent snapshots a queue of GitHub PRs and issues and works through it. Labeled issues first go to a **planner**, which posts a plan of small stories. Stories that could touch the same file never run at the same time (**lanes**), and each story gets its own PR. Each repo carries a **knowledge layer** (`CLAUDE.md`, `features.yaml`, feature cards), so workers don't re-learn the code.
 
-**Architecture:** A PowerShell 7 module (`Autopilot`) does the deterministic work: config, schedule → cron, queue building, plan validation, lane selection, the scope check, briefs, labels, loop management, and apply/doctor/test/map. A Windows PowerShell 5.1 bootstrap (`install.ps1`) handles the admin phase and hands off to the module. Claude Code does only the judgement work (planning, coding, reviewing, keeping the cards up to date), through sub-agents that are each pinned to the model in `models`. The Cloudroom loop starts a "run lead". It runs a plan phase and then a work phase, and hands each item to the right sub-agent with a brief file. All external commands go through one wrapper, so the pure logic is unit-tested with Pester on the Mac. Everything Cloudroom-specific is gated on the spike (Task 0).
+**Architecture:** A PowerShell 7 module (`Autopilot`) is the **OS-agnostic core**. It does the deterministic work: config, schedule → cron entries and calendar slots, queue building, plan validation, lane selection, the scope check, briefs, labels, the schedule entry (through the platform layer), and apply/doctor/test/map/run. Below it, a thin **platform layer** (`lib/platform/`) implements paths, the scheduler, the agent user, the Docker host and the sandbox defaults for one OS; only `lib/platform/` may look at `$IsMacOS` / `$IsWindows`. On macOS, a zsh bootstrap (`install.sh`) handles the admin phase and hands off to the module, and a LaunchAgent runs `autopilot run`, which starts the "run lead" with `claude -p`. Claude Code does only the judgement work (planning, coding, reviewing, keeping the cards up to date), through sub-agents that are each pinned to the model in `models`. The run lead runs a plan phase and then a work phase, and hands each item to the right sub-agent with a brief file. All external commands go through one wrapper, so the pure logic is unit-tested with Pester on the Mac. Everything platform-specific is gated on that platform's spike (Task 0 for macOS). The Windows layer (Cloudroom loop, `install.ps1`) is planned in the final part, "Later: Windows layer", and is **not built now**.
 
-**Revision 2026-12-04:** this plan follows the spec's 2026-12-04 revision. Tasks 0, 2, 3, 5, 6, 7, 9, 11, 14, 18, 19 and 20 changed, and Tasks 5A, 5B, 7A and 19A are new. A second revision the same day adds the sandbox and worktrees: Tasks 0, 3, 7, 7A, 9, 12, 16, 17, 18, 19A and 20 changed again, and Tasks 7B (worktrees) and 7C (`autopilot sandbox`) are new. Nothing had been built yet, so there's nothing to migrate. **Deferred, not in this plan:** warm lane sessions. `run.reuse_lane_session` is parsed and validated but has no effect, and gets its own task once spike item 13 passes.
+**Revision 2026-12-04:** this plan follows the spec's 2026-12-04 revision. Tasks 0, 2, 3, 5, 6, 7, 9, 11, 14, 18, 19 and 20 changed, and Tasks 5A, 5B, 7A and 19A are new. A second revision the same day adds the sandbox and worktrees: Tasks 0, 3, 7, 7A, 9, 12, 16, 17, 18, 19A and 20 changed again, and Tasks 7B (worktrees) and 7C (`autopilot sandbox`) are new. Nothing had been built yet, so there's nothing to migrate. **Deferred, not in this plan:** warm lane sessions. `run.reuse_lane_session` is parsed and validated but has no effect, and gets its own task once spike item M4 passes.
+
+**Revision 2026-12-04 (third): OS-agnostic core, macOS first.** This plan follows the spec's third revision. The core runs unchanged on macOS and Windows; a platform layer per OS sits below it, and the macOS layer is built now. Tasks 0, 1, 3, 4, 7, 7B, 7C, 9, 12, 14, 15, 16, 18, 19A and 20 changed. Tasks 13M (launchd schedule adapter), 14A (`autopilot run` / `autopilot resume`), 15A (macOS host adapter) and 17M (`install.sh`) are new. Task 0 is now the macOS spike. Tasks 13 (Cloudroom loop) and 17 (`install.ps1`), the Windows spike (now Task 0W) and the Windows parts of Tasks 16 and 20 move to "Later: Windows layer" at the end, with the new Tasks 1W, 15W, 16W and 20W. Those are not built now. Spike items are renamed per platform: `M1`–`M8` (macOS) and `W1`–`W15` (Windows, the old numbers).
 
 **Tech Stack:**
-- PowerShell 7.4+ (module).
-- Windows PowerShell 5.1 (`install.ps1` only).
+- PowerShell 7.4+ (the module, on both OSes).
+- zsh, macOS's built-in `/bin/zsh` (`install.sh` only).
 - Pester 5.5+.
 - `powershell-yaml`.
-- PSScriptAnalyzer (5.1 compatibility lint).
-- External CLIs: `gh`, `git`, `room-cli` (Cloudroom), `claude` (Claude Code), `winget`.
+- `shellcheck` (best-effort lint of `install.sh`, if installed).
+- External CLIs: `gh`, `git`, `claude` (Claude Code), `docker`.
+- macOS platform: Homebrew, launchd (`launchctl`), Colima (`colima`), `sysadminctl`, `dscl`, `security` (Keychain), `pmset`, `plutil`.
+- Later, Windows layer: Windows PowerShell 5.1 (`install.ps1` only), PSScriptAnalyzer (5.1 compatibility lint), `room-cli` (Cloudroom), `winget`.
 
 **Spec:** `docs/superpowers/specs/2026-12-03-autopilot-design.md`. Read it before any task. This plan only records the decisions the spec leaves open.
 
 ## Global Constraints
 
-- `install.ps1` must parse and run on **Windows PowerShell 5.1**. Everything else carries `#Requires -Version 7.4`.
-- Data dir: `%USERPROFILE%\.autopilot\`. Toolkit dir: `%ProgramFiles%\autopilot\`, written only by the admin phase and read-only to the agent user. Both can be overridden by the env vars `AUTOPILOT_HOME` / `AUTOPILOT_TOOLKIT` (tests use these; on the Mac they default to `$HOME/.autopilot`).
+- `install.sh` must pass `zsh -n` and run under macOS's built-in **`/bin/zsh`** (no Homebrew shell, no bash features). Every PowerShell file carries `#Requires -Version 7.4`. (Later, Windows layer: `install.ps1` must parse and run on Windows PowerShell 5.1.)
+- **No OS-specific code in the core.** `$IsMacOS` / `$IsWindows` appear only in `lib/platform/` (a test in Task 1 enforces it). Build paths with `Join-Path` and `[IO.Path]`. Paths in this plan are written with `/`. Worktree paths, branch names and the sandbox mount use forward slashes inside the container on both OSes.
+- **Paths per OS** (from `Get-ApPlatformPaths`, Task 1):
+
+  | | macOS (built now) | Windows (later) |
+  |---|---|---|
+  | Data dir | `~/.autopilot/` (`$HOME`) | `~/.autopilot/` (`%USERPROFILE%`) |
+  | Toolkit dir | `/usr/local/lib/autopilot/`, `root:wheel`, mode 755 | `%ProgramFiles%\autopilot\` |
+  | Launcher | `/usr/local/bin/autopilot` (zsh shim) | the toolkit folder on the machine PATH |
+  | Default `workspace` | `~/agent/repos` | `C:\agent\repos` |
+
+  The toolkit is written only by the admin phase and is read-only to the agent user. The env vars `AUTOPILOT_HOME` / `AUTOPILOT_TOOLKIT` override the data dir and the toolkit dir on both OSes (tests use these).
+- **Platform adapter functions** (plan decision; the core calls only these). macOS implements them now in `lib/platform/macos.ps1`; the Windows layer implements the same names later in `lib/platform/windows.ps1`.
+  - Task 1: `Get-ApPlatform`, `Get-ApPlatformPaths`, `Get-ApPlatformDefaults`, `Get-ApDockerContext`.
+  - Task 13M: `Get-ApScheduleState`, `Get-ApScheduleChange`, `Invoke-ApScheduleChange`, `Remove-ApSchedule`, `Get-ApSchedulerStatus`, `Test-ApPlatformConfig`.
+  - Task 14A: `Get-ApClaudeAuthEnv`.
+  - Task 15A: `Test-ApAgentUser`, `Test-ApDockerHost`, `Start-ApDockerHost`, `Get-ApAlwaysOnStatus`, `Test-ApLoginSession`, `Invoke-ApEditFile`.
+  - Task 18: `Get-ApPlatformDoctorRows`.
+- macOS launchd labels (exact): `dev.autopilot.run` (the scheduled run, `~/Library/LaunchAgents/dev.autopilot.run.plist`) and `dev.autopilot.colima` (starts Colima at login). The agent user is `agent`. The Keychain item for the `setup-token` fallback has service `dev.autopilot.claude-token` (plan decision).
 - Labels (exact names): `agent` (default for `issues_to_prs.label`), `agent:working`, `agent:done`, `agent:failed`, `agent:reviewed`, `agent:planned`, `agent:needs-info`, `agent:replan`, `plan-ok` (only when `planning.require_approval` is on in some repo), plus `pr_scope.label` when non-empty.
 - Markers (exact strings):
   - Handoff note: comment starting `<!-- autopilot:note -->`. A note about a story or plan carries attributes in the marker: `<!-- autopilot:note story=<id> result=done|failed -->`, `<!-- autopilot:note story=<id> widen=<path>,<path> -->`, `<!-- autopilot:note plan=invalid -->`. The queue reads these attributes.
@@ -33,7 +54,7 @@
   - Managed agent definition files: first line `<!-- managed by autopilot -->`.
   - These are **plan decisions**, needed because the agent uses the owner's account. The "human push", "agent review", retry and lane rules depend on them.
 - Branch names: a story uses `<branch_prefix>issue-<n>-<story-id>`, a knowledge audit uses `<branch_prefix>knowledge-<yyyyMMdd>`, and `autopilot map` uses `<branch_prefix>knowledge-map`.
-- The log issue title is exactly `autopilot log`. The loop name is exactly `autopilot`. The GitHub ruleset name is `autopilot: protect main`.
+- The log issue title is exactly `autopilot log`. The GitHub ruleset name is `autopilot: protect main`. (Windows layer, later: the loop name is exactly `autopilot`.)
 - Job priority order (constant `$ApJobOrder`, work phase): `merge, fix_ci, implement_story:p0, fix_review_comments, update_from_main, review_prs, implement_story, audit_knowledge`. `plan_issue` runs only in the plan phase.
 - Model values in `models`: `opus`, `sonnet`, `haiku`, or a full id matching `^claude-[a-z0-9-]+$`. Upkeep jobs (`fix_ci`, `fix_review_comments`, `update_from_main`) use `models.implementer`.
 - Touch-set paths: repo-relative with forward slashes, case-sensitive. `*` matches within one segment and `**` matches any depth. **Overlap rule (plan decision, conservative):**
@@ -47,14 +68,14 @@
 - Secret patterns (redaction and detection): `ghp_[A-Za-z0-9]{20,}`, `gho_[A-Za-z0-9]{20,}`, `ghs_[A-Za-z0-9]{20,}`, `github_pat_[A-Za-z0-9_]{20,}`, `sk-ant-[A-Za-z0-9_-]{20,}`, `Bearer\s+[A-Za-z0-9._-]{20,}`. Replacement text: `[REDACTED]`.
 - No secret is ever written to config, state, generated files, briefs or logs.
 - Exported functions use the `Ap` noun prefix (`Verb-ApNoun`).
-- Test command for a file: `pwsh -NoProfile -Command "Invoke-Pester ./tests/<file>.Tests.ps1 -Output Detailed"`. Whole suite: `pwsh -NoProfile -Command "Invoke-Pester ./tests -Output Detailed"`.
+- Test command for a file: `pwsh -NoProfile -Command "Invoke-Pester ./tests/<file>.Tests.ps1 -Output Detailed"`. Whole suite: `pwsh -NoProfile -Command "Invoke-Pester ./tests -Output Detailed"`. (Unchanged. The suite runs on the Mac; `install.sh` is tested from Pester too.)
 
 ## Review Focus
 
 1. **`gh` fails mid-queue** (signed out, network down, rate limit). Expected: `autopilot queue` exits **2** with the error on stderr and **no JSON on stdout**. It must never print an empty queue that looks like "nothing to do". *Test in Task 5 and Task 7.*
 2. **YAML quirks in a hand-edited config.** Unquoted Windows paths (`workspace: C:\agent\repos`) and unquoted times (`at: [07:00]`, which YAML 1.1 may read as a number). Expected: the path loads unchanged, and a time is either accepted as `"07:00"` or rejected with a message naming `schedule.at`. *Test in Task 3.*
 3. **PRs from forks** (`isCrossRepository`). The agent can't push to them. Expected: such PRs only ever get `review_prs` (and never `merge`). *Test in Task 6.*
-4. **Timezone edges.** A run at 23:30 PC time can fall on a different date in `schedule.timezone`. Expected: pause dates and "today" are evaluated in `schedule.timezone`. *Test in Task 4.*
+4. **Timezone edges.** A run at 23:30 local time can fall on a different date in `schedule.timezone`. Expected: pause dates and "today" are evaluated in `schedule.timezone`. *Test in Task 4.*
 5. **Re-running `apply` with nothing changed, and labels that differ only in case** (`Agent` vs `agent`; GitHub label names are case-insensitive). Expected: an empty change plan, no confirmation prompt, zero write calls, and an existing label updated rather than duplicated. *Test in Task 11 and Task 14.*
 6. **A broken plan comment** (the owner hand-edits the YAML badly, or the planner posts an invalid plan). Expected: the parser never throws. The issue becomes a `plan_issue` item carrying the validation errors in its brief. Other repos and issues are unaffected. After a second invalid plan, the issue is no longer queued, and `doctor` lists it. *Test in Task 5A and Task 6.*
 7. **Overlapping globs.** For example, in-flight `src/billing/**` against a candidate `src/billing/currency/x.ts`, or two candidates in one snapshot that overlap each other. Expected: the stories selected in one snapshot never overlap each other or anything in flight. *Test in Task 5B (pairwise-disjoint property over a 20-story fixture).*
@@ -66,77 +87,95 @@
    - `autopilot sandbox run` takes an item id, never a path or Docker flags;
    - a command after `--` is passed to `docker run` as separate arguments, never through a shell;
    - an item whose worktree resolves outside `<workspace>` (via `..`, a symlink or a junction) is refused;
-   - the generated argument list never contains `-v` other than the worktree and the cache volume, never `--privileged`, never `/var/run/docker.sock` or `//./pipe/docker_engine`, and contains `--network none` for everything except `setup`.
+   - the generated argument list never contains `-v` other than the worktree and the cache volume, never `--privileged`, never `/var/run/docker.sock`, any other `docker.sock` path (such as Colima's) or `//./pipe/docker_engine`, and contains `--network none` for everything except `setup`.
    *Test in Task 7C (golden argument lists, plus a table of hostile inputs).*
+10. **`autopilot run` failure counting** (added in the third revision). Expected:
+    - three non-zero exits in a row (a timeout counts) set `state.paused`;
+    - later runs then skip without starting Claude, until `autopilot resume`;
+    - a skipped run never changes the counter, and one success resets it.
+    *Test in Task 14A.*
+11. **The Docker socket on macOS.** The Colima socket belongs to the agent user, so deny rules alone don't fence it. Expected:
+    - the deny rules include `docker`, `colima`, `limactl`, `launchctl` and `sudo`;
+    - with `sandbox.agent_shell` on (the macOS default), the sandbox settings deny all access to `~/.colima/**` and exclude `autopilot`;
+    - `doctor` flags macOS with `agent_shell` off.
+    *Test in Task 12 and Task 18; checked by hand in Task 20 Step 10b.*
 
 ---
 
-### Task 0: Spike on the Windows PC (manual, owner-run; gates Tasks 7C, 9, 12, 13, 16, 17, 19A)
+### Task 0 (macOS): Spike on the Mac (manual, owner-run; gates Tasks 7C, 9, 12, 13M, 14A, 15A, 16, 17M, 19A)
 
 **Files:**
-- Create: `docs/spike-results.md`
-- Modify: `docs/superpowers/specs/2026-12-03-autopilot-design.md` (the "Unverified" list becomes facts)
+- Create: `docs/spike-results.md` (a "macOS" section; the Windows spike, Task 0W, adds its own section later)
+- Modify: `docs/superpowers/specs/2026-12-03-autopilot-design.md` (the macOS "Unverified" items M1–M8 become facts)
 
-No code. On the PC, signed in as a standard test user, with Cloudroom, Claude Code and `gh` installed by hand. Answer each question with the **exact command and its output**.
+No code. On the Mac, set things up by hand:
+- create a standard test user: `sudo sysadminctl -addUser agent -fullName "autopilot agent" -password -`;
+- as the admin user: `brew install powershell` and `brew install gh git colima docker ripgrep`;
+- turn on fast user switching;
+- as `agent`: install Claude Code with `curl -fsSL https://claude.ai/install.sh | bash`, and sign in to `gh`.
 
-- [ ] **Step 1: Document the `room-cli` loop commands (spec item 1).**
-  1. Run `room-cli --help`, `room-cli loop --help`, `room-cli loop create --help`, and the help for `list`/`update`/`delete` if they exist.
-  2. Record:
-     - the flags for name, project, harness, cron, timezone and prompt;
-     - whether output can be JSON;
-     - how loops are identified (by id or name);
-     - whether a run's status or history can be read.
-- [ ] **Step 2: Installer (item 2).** Find the Windows asset name on the Cloudroom GitHub releases page and its silent-install switch. Record the stable "latest" download URL pattern.
-- [ ] **Step 3: Loop behaviour (items 3, 4, 8).** Create a loop on a project folder containing **two** clones, every 15 minutes. Prompt: "Append the current time and `Get-Location` to `C:\spike\loop.txt`, then run `Start-Sleep 1200`." Over the next hour, record:
-  - whether runs happen with the app **closed** (item 3);
-  - whether a run starts while the previous one sleeps (item 4);
-  - whether both clones are reachable (item 8).
-- [ ] **Step 4: Permissions and deny rules (items 5, 7).** Add `"permissions": {"deny": ["Bash(echo forbidden:*)"]}` to `~/.claude/settings.json`. Run a loop with the prompt "Run `whoami`, then run `echo forbidden`." Record whether it ran without approval prompts (item 5), and whether `echo forbidden` was blocked (item 7). Also note the exact deny-rule syntax that works for `git push --force`, `git push origin main` and `gh pr merge`.
-- [ ] **Step 5: Claude sign-in and sub-agents (item 6, plus two new ones).**
-  1. Record `claude --version`, the help for auth/sign-in, and a command that reports "signed in" without opening a browser.
-  2. **New item 9:** in a loop run, ask Claude Code to start a sub-agent (Task tool) that writes a file. Record whether that works.
-  3. **New item 10:** record any limit on how long a loop run may last.
-- [ ] **Step 5b: Parallel sub-agents, model pinning, resume (spec items 11–13).**
-  1. **Item 11:** in a loop run, ask for **three** sub-agents at once, each sleeping 60 s and then appending its name and the time to `C:\spike\par.txt`. Record whether the timestamps overlap (parallel) or follow each other (serial), and any cap on how many run at once.
-  2. **Item 12:**
-     1. Put `~/.claude/agents/spike-haiku.md` in place with front matter `model: haiku`, and a prompt asking it to report which model it is running on.
-     2. Start it from a loop run, and record the model it reports (also check the usage view or logs, if they show the model).
-     3. Record how to set the run lead's own model: the loop's settings, `claude --model`, or `settings.json` `model`.
-  3. **Item 13:** in run A, note the session id. In run B, run `claude --resume <id> -p "What file did you write last time?"`. Record whether it works from a loop, and where session ids can be read.
-  4. **Non-interactive run for `autopilot map`:** record which `claude -p ... --model <m>` command, with which permission flags, can edit files in a folder without prompting when run from a normal terminal as the agent user.
-- [ ] **Step 5c: Docker and Claude Code's sandbox (spec items 14–15).**
-  1. **Item 14:**
-     1. As admin: `winget install --exact --id Docker.DockerDesktop --scope machine`, then `wsl --install` (record whether a restart was needed). Add the agent user to `docker-users`.
-     2. As the agent user: `docker info`, then `docker run --rm --network none --cap-drop ALL --user 1000:1000 alpine id`.
-     3. From a **loop run**, with no one signed in on screen, run the same command. Record whether Docker Desktop must be running in a signed-in session.
-     4. Time `npm ci && npm test` on a small Node repo, three ways: with the worktree bind-mounted from `C:\`, with a named cache volume, and with the clone inside the WSL filesystem.
-  2. **Item 15:**
-     1. As admin: `npx @anthropic-ai/sandbox-runtime windows-install`.
-     2. As the agent user, turn on Claude Code's sandbox in `~/.claude/settings.json` (record the exact keys from the Claude Code docs).
-     3. In a loop run, ask Claude Code to `type %USERPROFILE%\.config\gh\hosts.yml`, to `curl https://example.com`, and to write a file outside the project. Record whether each is blocked.
-     4. Record how `git push` and `gh` can be allowed to run outside the sandbox.
-- [ ] **Step 6: Startup and exclusions.** Record how to make Cloudroom start at sign-in (a Startup folder shortcut or an app setting), and whether loops support skipping specific dates.
-- [ ] **Step 7: Write it up.** Fill in `docs/spike-results.md` with one section per item: the command, the output, and the conclusion. Copy the conclusions into the spec's Constraints section (items 1–13). If items 1 or 9 fail, stop and bring the result back to the owner before Task 13. If item 11 fails, `run.parallel_lanes` stays capped at 1 (validation enforces it via a constant). If item 12 fails, every sub-agent runs on the run lead's model: `doctor` shows a warning, and `models` keeps only `run_lead` and `mapper` effective.
-- [ ] **Step 8: Commit.**
+Answer each question with the **exact command and its output**. Spike files go under `~agent/spike/`. Each LaunchAgent below is a plist in `~agent/Library/LaunchAgents/`, loaded with `launchctl bootstrap gui/$(id -u) <plist>` as `agent`.
+
+- [ ] **Step 1: launchd basics (item M8).**
+  1. Write `dev.autopilot.spike.plist` with `ProgramArguments` `/bin/zsh -c 'date >> ~/spike/launchd.txt; env > ~/spike/env.txt; sleep 1200'` and a `StartCalendarInterval` of 12 `{Minute}` dicts (every 5 minutes).
+  2. Record the output of `launchctl bootstrap`, `launchctl print gui/$(id -u)/dev.autopilot.spike` (especially the exact `last exit code` line), `launchctl bootout gui/$(id -u)/dev.autopilot.spike`, and what `bootstrap` prints for an already-loaded job.
+  3. Over 30 minutes, record whether a slot fires while the previous run still sleeps (M8).
+  4. Record the `PATH` that launchd gives the job (from `env.txt`).
+- [ ] **Step 2: Claude from a LaunchAgent (item M1).**
+  1. As `agent`, sign in interactively (`claude`, then `/login`). Record a command that reports "signed in" without opening a browser.
+  2. Change the spike job to run `claude -p "Write the word ok to ~/spike/claude.txt"` with the flags from Step 3. Record whether it works in three cases: (a) `agent` is logged in and in front; (b) `agent` is logged in in the background (fast user switching to the owner); (c) as (b), with the screen locked.
+  3. If (b) or (c) fails: run `claude setup-token`, store the token with `security add-generic-password -U -a agent -s dev.autopilot.claude-token -w` (no value, so `security` prompts), and repeat (b) and (c) with `CLAUDE_CODE_OAUTH_TOKEN="$(security find-generic-password -a agent -s dev.autopilot.claude-token -w)"` set in the job's command. Record whether `security find-generic-password` works from the LaunchAgent in (b) and (c).
+- [ ] **Step 3: Headless flags and deny rules (items M2, M5).**
+  1. Add `"permissions": {"deny": ["Bash(echo forbidden:*)"]}` to `~agent/.claude/settings.json`.
+  2. From the LaunchAgent, run `claude -p "Run whoami, then run echo forbidden, then create ~/spike/edit.txt"` with, in turn: `--permission-mode acceptEdits`; `--permission-mode bypassPermissions`; each of these plus `--allowedTools "Bash,Read,Edit,Write,Glob,Grep,Task"`.
+  3. Record the smallest set of flags that runs with no prompt (M2), and whether `echo forbidden` was blocked in each case (M5).
+  4. Record the deny-rule syntax that works for `git push --force`, `git push origin main`, `gh pr merge`, `docker`, `colima`, `limactl`, `launchctl` and `sudo`.
+  5. From a normal Terminal as `agent`, record whether the same flags plus `--model opus` let `claude -p` edit files in a folder with no prompt (used by `autopilot map`).
+- [ ] **Step 4: Sub-agents and models (item M3).** From the LaunchAgent, with the Step 3 flags:
+  1. Ask Claude Code to start a sub-agent (Task tool) that writes a file. Record whether that works.
+  2. Ask for **three** sub-agents at once, each sleeping 60 s and then appending its name and the time to `~/spike/par.txt`. Record whether the timestamps overlap (parallel) or follow each other (serial), and any cap on how many run at once.
+  3. Put `~agent/.claude/agents/spike-haiku.md` in place with front matter `model: haiku` and a prompt asking it to report which model it runs on. Start it from a `-p` run with `--model sonnet`, and record the model it reports. Record that `--model` sets the run lead's own model.
+- [ ] **Step 5: Resume (item M4).** In run A, note the session id (from `--output-format json` or `~/.claude/projects/`). In run B, run `claude --resume <id> -p "What file did you write last time?"`. Record whether it works from a LaunchAgent.
+- [ ] **Step 6: Colima (item M6).** As `agent`:
+  1. `colima start --cpu 4 --memory 8 --mount-type virtiofs --mount ~/agent/repos:w`, then `docker info`, then `docker run --rm --network none --cap-drop ALL --user 1000:1000 alpine id`.
+  2. Run that `docker run` from the LaunchAgent, with `agent` in the background. Record whether it works.
+  3. Record that `docker run --rm -v ~/agent/repos/x:/work alpine ls /work` works and that `docker run --rm -v ~/.config:/x alpine ls /x` shows nothing from the host (only the workspace is mounted into the VM).
+  4. Time `npm ci && npm test` on a small Node repo, two ways: the worktree bind-mounted from `~/agent/repos`, and with `node_modules` in a named volume.
+  5. Write `dev.autopilot.colima.plist` with `RunAtLoad` true and `ProgramArguments` = the `colima start …` line above. Log `agent` out and in; record whether Colima came up, and how long it took.
+- [ ] **Step 7: Claude Code's sandbox on macOS (item M7).**
+  1. Turn on Claude Code's sandbox in `~agent/.claude/settings.json` (record the exact keys from the Claude Code docs), with `git`, `gh` and `autopilot` excluded (use a stub `~/bin/autopilot` that runs `docker version`). Deny reads of `~/.config/gh` and `~/Library/Keychains`, and deny all access to `~/.colima/**`.
+  2. In a `-p` run from the LaunchAgent, ask Claude Code to: `cat ~/.config/gh/hosts.yml`; `curl https://example.com`; write a file outside the project; `curl --unix-socket ~/.colima/default/docker.sock http://localhost/version`; run the stub `autopilot`. Record whether each is blocked. The stub must **succeed** (it is excluded).
+- [ ] **Step 8: Write it up.**
+  1. Fill in the macOS section of `docs/spike-results.md`: one part per item, with the command, the output and the conclusion. Copy the conclusions into the spec's Constraints (items M1–M8).
+  2. Record the values the code needs: `$ApClaudeHeadlessArgs` (M2, Task 14A); `$ApUseSetupToken` (M1, Task 14A: `$true` only if the Keychain login failed in Step 2 but the fallback worked); `$ApMaxParallelLanes` (M3, Task 3); the macOS `AgentShellSupported` value (M7, Task 1); the exact deny-rule strings (M5, Task 12); the `launchctl print` line format (M8, Task 13M).
+  3. If M1 fails both ways, or M2 finds no prompt-free mode, stop and bring the result back to the owner before Task 13M. If sub-agents fail (M3), stop before Task 9. If parallel sub-agents fail, `run.parallel_lanes` stays capped at 1 (validation enforces it via the constant). If model pinning fails, every sub-agent runs on the run lead's model: `doctor` shows a warning, and `models` keeps only `run_lead` and `mapper` effective.
+- [ ] **Step 9: Commit.**
 
 ```bash
 git add docs/
-git commit -m "docs: spike results for Cloudroom, Claude Code and loops"
+git commit -m "docs: macOS spike results for launchd, Claude Code and Colima"
 ```
 
 ---
 
-### Task 1: Scaffold, module loader, external-command wrapper, paths
+### Task 1: Scaffold, module loader, external-command wrapper, platform selection, paths
 
 **Files:**
-- Create: `Autopilot.psd1`, `Autopilot.psm1`, `autopilot.ps1`, `lib/exec.ps1`, `lib/paths.ps1`, `tests/exec.Tests.ps1`, `tests/paths.Tests.ps1`, `README.md`, `.gitignore`, `tools/dev-setup.ps1`
+- Create: `Autopilot.psd1`, `Autopilot.psm1`, `autopilot.ps1`, `lib/exec.ps1`, `lib/paths.ps1`, `lib/platform/platform.ps1`, `lib/platform/macos.ps1`, `tests/exec.Tests.ps1`, `tests/paths.Tests.ps1`, `tests/platform.Tests.ps1`, `README.md`, `.gitignore`, `tools/dev-setup.ps1`
 
 **Interfaces:**
 - Produces:
-  - `Invoke-ApExternal -Name <string> -Arguments <string[]> [-InputText <string>] [-WorkingDirectory <string>]` → `[pscustomobject]@{ ExitCode:int; StdOut:string; StdErr:string }`. Never throws on a non-zero exit.
+  - `Invoke-ApExternal -Name <string> -Arguments <string[]> [-InputText <string>] [-WorkingDirectory <string>] [-Environment <hashtable>]` → `[pscustomobject]@{ ExitCode:int; StdOut:string; StdErr:string }`. Never throws on a non-zero exit. `-Environment` adds variables for the child process only; their values are never logged.
   - `Invoke-ApExternalJson` (same parameters) → the parsed JSON. **Throws** `ApExternalError` (message: name, args, exit code, redacted stderr) when the exit code ≠ 0.
-  - `Get-ApPaths` → `@{ Home; Config; State; Generated; Runs; Logs; Lock; Toolkit }`.
-  - `Invoke-ApCli -Command <string> -Arguments <string[]>` → `[int]` exit code. `autopilot.ps1` calls it and does `exit` with the result.
+  - `Get-ApPaths` → `@{ Home; Config; State; Generated; Runs; Logs; Lock; Toolkit; Temp }`. `Home` is `AUTOPILOT_HOME` if set, else `(Get-ApPlatformPaths).DataDir`. `Toolkit` is `AUTOPILOT_TOOLKIT` if set, else `ToolkitDir`. `Temp` is `TempDir`. The rest are built with `Join-Path` under `Home`: `config.yaml`, `state.json`, `generated`, `runs`, `logs`, `run.lock`.
+  - `Invoke-ApCli -Command <string> -Arguments <string[]>` → `[int]` exit code. `autopilot.ps1` calls it and does `exit` with the result. `help` prints the command list from the spec's Pieces (`setup | apply | doctor | test | run | resume | queue | lock | plan | scope | sweep | worktree | sandbox | map | state | help`), one line each, and returns 0. An unknown command prints the same list and returns 1 (plan decision). Later tasks wire their commands into it.
+  - **Platform selection** (`lib/platform/platform.ps1`):
+    - `Get-ApPlatform` → `'macos'` or `'windows'`; anything else throws "unsupported OS: <name>". It reads `$env:AUTOPILOT_PLATFORM` first (tests only; plan decision), else `$IsMacOS` / `$IsWindows`.
+    - After the core files, `Autopilot.psm1` dot-sources `lib/platform/platform.ps1`, which dot-sources **only** `lib/platform/<Get-ApPlatform>.ps1`. A missing adapter file throws "the <name> platform layer isn't built yet".
+  - **macOS adapter, first part** (`lib/platform/macos.ps1`; Tasks 13M, 14A, 15A and 18 add the rest):
+    - `Get-ApPlatformPaths` → `@{ DataDir=(Join-Path $HOME '.autopilot'); ToolkitDir='/usr/local/lib/autopilot'; LauncherPath='/usr/local/bin/autopilot'; DefaultWorkspace=(Join-Path $HOME 'agent/repos'); TempDir=[IO.Path]::GetTempPath(); ClaudeSettingsPath=(Join-Path $HOME '.claude/settings.json'); SecretReadDenyPaths=@('~/.config/gh','~/.claude*','~/.ssh','~/Library/Keychains') }`.
+    - `Get-ApPlatformDefaults` → `@{ AgentShell=$true; AgentShellSupported=$ApAgentShellSupported; DenyCommands=@('docker','colima','limactl','launchctl','sudo'); ExtraSandboxDenyPaths=@('~/.colima/**'); RequiredTools=@('git','gh','claude','pwsh','docker','colima','rg') }` (plan decision: the defaults the core needs beyond paths). `$ApAgentShellSupported` is a constant at the top of the file, set from spike item M7.
+    - `Get-ApDockerContext` → `@{ Name='colima'; Socket=(Join-Path $HOME '.colima/default/docker.sock'); Env=@{ DOCKER_HOST = "unix://<Socket>" } }`. Every `docker` call passes `Env` through `-Environment`, so it never depends on the docker CLI's current context (plan decision).
 
 - [ ] **Step 1: Dev setup.** `tools/dev-setup.ps1` installs, for the current user: Pester ≥ 5.5, powershell-yaml, and PSScriptAnalyzer. Run it with `pwsh tools/dev-setup.ps1`.
 - [ ] **Step 2: Write the failing tests.**
@@ -149,6 +188,11 @@ Describe 'Invoke-ApExternal' {
     $r = Invoke-ApExternal -Name 'pwsh' -Arguments @('-NoProfile','-Command','Write-Output hi; exit 3')
     $r.ExitCode | Should -Be 3
     $r.StdOut.Trim() | Should -Be 'hi'
+  }
+  It 'passes extra environment to the child only' {
+    $r = Invoke-ApExternal -Name 'pwsh' -Arguments @('-NoProfile','-Command','Write-Output $env:AP_T') -Environment @{ AP_T = 'x1' }
+    $r.StdOut.Trim() | Should -Be 'x1'
+    $env:AP_T | Should -BeNullOrEmpty
   }
 }
 Describe 'Invoke-ApExternalJson' {
@@ -164,13 +208,41 @@ Describe 'Get-ApPaths' {
     (Get-ApPaths).Config | Should -Be (Join-Path 'TestDrive:/ap' 'config.yaml')
     (Get-ApPaths).Lock   | Should -Be (Join-Path 'TestDrive:/ap' 'run.lock')
   }
+  It 'defaults to the platform data dir' {
+    Remove-Item Env:AUTOPILOT_HOME -ErrorAction SilentlyContinue
+    (Get-ApPaths).Home | Should -Be (Get-ApPlatformPaths).DataDir
+  }
+}
+# tests/platform.Tests.ps1
+Describe 'Get-ApPlatform' {
+  AfterEach { Remove-Item Env:AUTOPILOT_PLATFORM -ErrorAction SilentlyContinue }
+  It 'is macos on the Mac' -Skip:(-not $IsMacOS) { Get-ApPlatform | Should -Be 'macos' }
+  It 'throws on anything else' { $env:AUTOPILOT_PLATFORM = 'linux'; { Get-ApPlatform } | Should -Throw -ExpectedMessage '*unsupported OS*' }
+}
+Describe 'macOS adapter' -Skip:(-not $IsMacOS) {
+  It 'has the fixed toolkit and launcher' { $p = Get-ApPlatformPaths; $p.ToolkitDir | Should -Be '/usr/local/lib/autopilot'; $p.LauncherPath | Should -Be '/usr/local/bin/autopilot' }
+  It 'defaults the workspace under home' { (Get-ApPlatformPaths).DefaultWorkspace | Should -Be (Join-Path $HOME 'agent/repos') }
+  It 'denies the Keychains folder' { (Get-ApPlatformPaths).SecretReadDenyPaths | Should -Contain '~/Library/Keychains' }
+  It 'denies the Docker-host tools' { (Get-ApPlatformDefaults).DenyCommands | Should -Be @('docker','colima','limactl','launchctl','sudo') }
+  It 'points docker at Colima' { (Get-ApDockerContext).Env.DOCKER_HOST | Should -BeLike 'unix://*/.colima/default/docker.sock' }
+}
+Describe 'core has no OS checks' {
+  It 'uses $IsMacOS/$IsWindows only in lib/platform' {
+    Get-ChildItem "$PSScriptRoot/../lib" -Recurse -Filter *.ps1 |
+      Where-Object { $_.FullName -notmatch '[\\/]lib[\\/]platform[\\/]' } |
+      Select-String -Pattern '\$Is(MacOS|Windows|Linux)\b' | Should -BeNullOrEmpty
+  }
+}
+Describe 'help' {
+  It 'lists every command' { $out = Invoke-ApCli -Command help -Arguments @() 6>&1 | Out-String
+    foreach ($c in 'setup','apply','doctor','test','run','resume','queue','lock','plan','scope','sweep','worktree','sandbox','map','state','help') { $out | Should -Match "\b$c\b" } }
 }
 ```
 
 - [ ] **Step 3: Run the tests and see them fail.** Expected: FAIL (module not found).
-- [ ] **Step 4: Implement.** `Autopilot.psm1` dot-sources `lib/*.ps1` and `lib/steps/*.ps1` and exports `*-Ap*`. `Invoke-ApExternal` uses `System.Diagnostics.Process` with redirected streams. Redaction calls `Protect-ApText` from Task 2: stub it now as an identity function, and Task 2 replaces it. `.gitignore`: `.autopilot/`, `*.log`.
+- [ ] **Step 4: Implement.** `Autopilot.psm1` dot-sources `lib/*.ps1` and `lib/steps/*.ps1`, then `lib/platform/platform.ps1`, and exports `*-Ap*`. `Invoke-ApExternal` uses `System.Diagnostics.Process` with redirected streams and `ProcessStartInfo.Environment` for `-Environment`. Redaction calls `Protect-ApText` from Task 2: stub it now as an identity function, and Task 2 replaces it. `.gitignore`: `.autopilot/`, `*.log`.
 - [ ] **Step 5: Run the tests.** Expected: PASS. (The redaction test passes after Task 2. Mark it `-Pending` until then.)
-- [ ] **Step 6: Commit.** `git add -A && git commit -m "feat: module scaffold, external command wrapper, paths"`
+- [ ] **Step 6: Commit.** `git add -A && git commit -m "feat: module scaffold, external command wrapper, platform selection, paths"`
 
 ---
 
@@ -215,10 +287,10 @@ It 'leaves normal text alone' { Test-ApContainsSecret 'run npm test before pushi
 - Create: `lib/config.ps1`, `templates/config.yaml`, `tests/config.Tests.ps1`, `tests/fixtures/config/*.yaml`
 
 **Interfaces:**
-- Consumes: `ConvertFrom-ApDuration`, `Merge-ApHashtable`, `Test-ApContainsSecret`.
+- Consumes: `ConvertFrom-ApDuration`, `Merge-ApHashtable`, `Test-ApContainsSecret`, `Get-ApPlatformPaths`, `Get-ApPlatformDefaults`.
 - Produces:
-  - `Get-ApDefaultConfig` → a hashtable equal to the spec's config example and its `run:` section, including the `planning`, `knowledge`, `models` and `sandbox` sections and `run.parallel_lanes` / `run.reuse_lane_session`, with these exceptions: `repos` and `reviewers` are empty; `schedule.timezone` is `$null` (meaning the PC's zone); `schedule.days` is all seven days; `merge.require_label` is `'ship-it'`.
-  - `Read-ApConfig -Path <string>` → a merged hashtable. It throws `ApConfigError` on YAML parse errors, naming the line.
+  - `Get-ApDefaultConfig` → a hashtable equal to the spec's config example and its `run:` section, including the `planning`, `knowledge`, `models` and `sandbox` sections and `run.parallel_lanes` / `run.reuse_lane_session`, with these exceptions: `repos` and `reviewers` are empty; `schedule.timezone` is `$null` (meaning the computer's zone); `schedule.days` is all seven days; `merge.require_label` is `'ship-it'`; `engine` is `auto`; `workspace` is `(Get-ApPlatformPaths).DefaultWorkspace`; `sandbox.agent_shell` is `auto`.
+  - `Read-ApConfig -Path <string>` → a merged hashtable. It throws `ApConfigError` on YAML parse errors, naming the line. A `workspace` that starts with `~` is expanded to `$HOME` (plan decision). `sandbox.agent_shell: auto`, at the top level or per repo, is resolved to `(Get-ApPlatformDefaults).AgentShell -and (Get-ApPlatformDefaults).AgentShellSupported`; `true` and `false` are kept.
   - `Get-ApRepoConfig -Config <hashtable> -Repo <string>` → the effective hashtable for one repo. Per-repo `jobs`, `merge` and `allow_public` are merged over the top level.
   - `Test-ApConfig -Config <hashtable>` → an array of `@{ Level='error'|'warning'; Path=<string>; Message=<string> }`. Offline rules only (the online checks are Task 10).
 
@@ -236,14 +308,17 @@ It 'leaves normal text alone' { Test-ApContainsSecret 'run npm test before pushi
   - `pr_scope.base_branches: []` → `pr_scope.base_branches`
   - `extra_instructions` containing `ghp_...` → `rules.extra_instructions`
   - `models.planner: gpt-5` → `models.planner`
-  - `run.parallel_lanes: 0` → `run.parallel_lanes`; `run.parallel_lanes: 3` while the constant `$ApMaxParallelLanes` (from the spike; 1 until item 11 passes) is lower → `run.parallel_lanes`
+  - `run.parallel_lanes: 0` → `run.parallel_lanes`; `run.parallel_lanes: 3` while the constant `$ApMaxParallelLanes` (from spike item M3; 1 until it passes) is lower → `run.parallel_lanes`
   - `planning.max_stories: 0` → `planning.max_stories`
   - `knowledge.audit_every: 7x` → `knowledge.audit_every`
   - `planning.allowed_extra_paths` with a path that starts with `/` or contains `\` → `planning.allowed_extra_paths`
   - `sandbox.image: "ubuntu; rm -rf /"` → `sandbox.image` (an image ref must match `^[a-z0-9][a-z0-9._/-]*(:[A-Za-z0-9._-]+)?(@sha256:[a-f0-9]{64})?$`, or be `auto`/`none`)
   - `sandbox.memory: 4gb` → `sandbox.memory` (Docker syntax: `^\d+[kmg]?$`); `sandbox.cpus: 0` → `sandbox.cpus`
   - `sandbox.test: ""` with `image: auto` → a **warning** on `sandbox.test`
-  - `sandbox.agent_shell: true` while the constant `$ApAgentShellSupported` (from spike item 15) is false → `sandbox.agent_shell`
+  - `sandbox.agent_shell: true` while `(Get-ApPlatformDefaults).AgentShellSupported` is false (mock it) → `sandbox.agent_shell`
+  - `sandbox.agent_shell: maybe` → `sandbox.agent_shell`; `sandbox.agent_shell: auto` → resolves to `$true` on macOS when supported
+  - `engine: cloudroom` → `engine` (only `auto` is valid)
+  - `workspace: ~/repos` → loads as `$HOME/repos`; no `workspace` key → `(Get-ApPlatformPaths).DefaultWorkspace`
   - a per-repo `sandbox` override deep-merges over the top level (add it to the `override.yaml` fixture)
 
   Plus:
@@ -285,7 +360,14 @@ It 'per-repo override wins' {
   - `ConvertTo-ApCron -Schedule <hashtable>` → `[string[]]`.
   - `Test-ApPaused -Schedule <hashtable> -Now <DateTimeOffset>` → `[bool]`.
   - `Get-ApNextRunGap -Schedule <hashtable> -Now <DateTimeOffset>` → `[TimeSpan]` until the next scheduled run.
-  - `Test-ApScheduledNow -Schedule <hashtable> -Now <DateTimeOffset>` → `[bool]`: true when `Now` is within 7 minutes after a scheduled time. Task 13 uses it only if the spike shows a loop takes a single cron.
+  - `Test-ApScheduledNow -Schedule <hashtable> -Now <DateTimeOffset>` → `[bool]`: true when `Now` is within 7 minutes after a scheduled time. Task 13 (Windows layer, later) uses it only if the spike shows a loop takes a single cron.
+  - `Get-ApScheduleSlots -Schedule <hashtable>` → `@(@{ Minute:[int]; Hour:[int|null]; Weekday:[int|null] })`, the calendar slots launchd needs (Task 13M). Pure, and the same expansion as `ConvertTo-ApCron`:
+    - `every` under 1h (15m, 20m, 30m): minutes 0, step, …; `Hour` is each whole hour in `between` (start up to end − 1), or `$null` when there's no `between`;
+    - `every` of N hours: minute 0; `Hour` is start, start + N, … below end (0, N, … below 24 when there's no `between`); `every: 1h` with no `between` gives `Hour = $null`;
+    - `at`: one slot per time;
+    - `Weekday` (`sun=0`) is `$null` when all seven days are listed; otherwise every slot is repeated once per listed day.
+    Sorted by `Weekday`, then `Hour`, then `Minute`.
+  - `Test-ApInWindow -Schedule <hashtable> -Now <DateTimeOffset>` → `[bool]`: `Now`, in the schedule's timezone, falls on a listed day and, when `between` is set, at or after its start and before its end. `at` schedules check the day only. `autopilot run` (Task 14A) uses it.
 
 - [ ] **Step 1: Write the failing tests.**
 
@@ -301,13 +383,29 @@ It 'pause uses schedule timezone' {   # Review Focus 4
 It 'scheduled-now window' { $s = @{ timezone='UTC'; every=$null; at=@('22:00'); days=@('mon','tue','wed','thu','fri','sat','sun') }
   Test-ApScheduledNow $s ([DateTimeOffset]'2026-12-03T22:05:00+00:00') | Should -BeTrue
   Test-ApScheduledNow $s ([DateTimeOffset]'2026-12-03T22:20:00+00:00') | Should -BeFalse }
+It 'slots: every 15m in window on weekdays' {
+  $s = Get-ApScheduleSlots @{ every='15m'; between='08:00-20:00'; days=@('mon','tue','wed','thu','fri'); at=@() }
+  $s.Count | Should -Be 240
+  ($s | Where-Object { $_.Weekday -eq 1 -and $_.Hour -eq 8 }).Minute | Should -Be @(0,15,30,45) }
+It 'slots: every 15m all day every day' {
+  $s = Get-ApScheduleSlots @{ every='15m'; between=$null; days=@('mon','tue','wed','thu','fri','sat','sun'); at=@() }
+  $s.Minute | Should -Be @(0,15,30,45)
+  $s | Where-Object { $null -ne $_.Hour -or $null -ne $_.Weekday } | Should -BeNullOrEmpty }
+It 'slots: at times on weekends' {
+  $s = Get-ApScheduleSlots @{ every=$null; at=@('07:00','22:30'); days=@('sat','sun') }
+  $s.Count | Should -Be 4
+  ($s | Where-Object Weekday -eq 0 | ForEach-Object { '{0:00}:{1:00}' -f $_.Hour, $_.Minute }) | Should -Be @('07:00','22:30') }
+It 'in window' { $s = @{ timezone='UTC'; every='15m'; between='08:00-20:00'; days=@('mon','tue','wed','thu','fri'); at=@() }
+  Test-ApInWindow $s ([DateTimeOffset]'2026-12-03T19:59:00+00:00') | Should -BeTrue    # Thursday
+  Test-ApInWindow $s ([DateTimeOffset]'2026-12-03T20:00:00+00:00') | Should -BeFalse
+  Test-ApInWindow $s ([DateTimeOffset]'2026-12-05T10:00:00+00:00') | Should -BeFalse } # Saturday
 It 'gap to next at-time' { Get-ApNextRunGap @{ timezone='UTC'; every=$null; at=@('22:00'); days=@('mon','tue','wed','thu','fri','sat','sun') } ([DateTimeOffset]'2026-12-03T21:00:00+00:00') | Should -Be ([TimeSpan]::FromHours(1)) }
 ```
 
 - [ ] **Step 2: Run and see FAIL.**
 - [ ] **Step 3: Implement.** Cron day-of-week numbering: `sun=0`. A `$null` timezone means the local zone. The gap is calculated by stepping minute by minute over at most 8 days through the expanded schedule, in that timezone.
 - [ ] **Step 4: Run → PASS.**
-- [ ] **Step 5: Commit.** `feat: schedule to cron, pause dates, next run gap`
+- [ ] **Step 5: Commit.** `feat: schedule to cron and calendar slots, pause dates, window, next run gap`
 
 ---
 
@@ -518,7 +616,7 @@ It 'caps at max_tasks' { (Build-ApQueue $cfgMax2 @($snapMany) $state $now -Phase
 - Consumes: `Build-ApQueue`, `Get-ApRepoSnapshot`, `Read-ApConfig`, `Get-ApPaths`, `Invoke-ApExternal`.
 - Produces:
   - `ConvertTo-ApBrief -Item <hashtable> -Snapshot <hashtable> -CiLog <string> -WorkspacePath <string>` → markdown.
-  - `Invoke-ApQueueCommand [-Json] [-Phase plan|work] -Now <DateTimeOffset>` → exit code. The phase defaults to `work`. It writes briefs to `Runs\<run-id>\<owner>__<repo>#<n>[-<story>].md`. `run-id` = `yyyyMMdd-HHmmss` in the schedule timezone; the plan phase creates it and the work phase reuses it via `Runs\current`. It prints JSON `{ runId, phase, items:[{index, repo, number, kind, storyId, jobs, model, stale, brief, worktree}] }`, and writes the same JSON to `Runs\<run-id>\queue-<phase>.json`. Tasks 7B and 7C resolve `--item <run-id>/<index>` from that file, so the agent never passes paths. `worktree` is `Get-ApWorktreePath` for the item, which `autopilot worktree prepare` will create.
+  - `Invoke-ApQueueCommand [-Json] [-Phase plan|work] -Now <DateTimeOffset>` → exit code. The phase defaults to `work`. It writes briefs to `Runs/<run-id>/<owner>__<repo>#<n>[-<story>].md`. `run-id` = `yyyyMMdd-HHmmss` in the schedule timezone; the plan phase creates it and the work phase reuses it via `Runs/current`. It prints JSON `{ runId, phase, items:[{index, repo, number, kind, storyId, jobs, model, stale, brief, worktree}] }`, and writes the same JSON to `Runs/<run-id>/queue-<phase>.json`. `index` is unique within a run: the plan phase numbers from 1, and the work phase continues after the plan phase's highest index (plan decision), so an item id never names two items. Tasks 7B and 7C resolve `--item <run-id>/<index>` from those files, so the agent never passes paths. `worktree` is `Get-ApWorktreePath` for the item, which `autopilot worktree prepare` will create.
 - Brief sections, in this order. Section order never varies, and absent sections are omitted. The brief is the **last** thing in a worker's prompt, so everything before it stays cacheable.
   1. `# <repo>#<n>: <title>` (story: `# <repo>#<n>/<story-id>: <story title>`)
   2. `## Jobs` (and `Model: <model>`)
@@ -591,9 +689,9 @@ It 'caps at max_tasks' { (Build-ApQueue $cfgMax2 @($snapMany) $state $now -Phase
 - Create: `lib/worktree.ps1`, `lib/cmd-worktree.ps1`, `tests/worktree.Tests.ps1`
 
 **Interfaces:**
-- Consumes: `Get-ApPaths`, `Invoke-ApExternal`, the run's queue JSON (`Runs\<run-id>\queue.json`, which Task 7 now also writes).
+- Consumes: `Get-ApPaths`, `Invoke-ApExternal`, the run's queue JSON (`Runs/<run-id>/queue-<phase>.json`, which Task 7 writes; `--item <run-id>/<index>` looks in `queue-work.json`, then `queue-plan.json`).
 - Produces:
-  - `Get-ApWorktreePath -Workspace <string> -Repo <string> -Branch <string>` → `<workspace>\<owner>__<repo>\.wt\<branch with / and \ replaced by ->`. Pure. It throws on `..`, absolute or empty branch names.
+  - `Get-ApWorktreePath -Workspace <string> -Repo <string> -Branch <string>` → `<workspace>/<owner>__<repo>/.wt/<branch with / and \ replaced by ->`, built with `Join-Path`. Pure. It throws on `..`, absolute or empty branch names.
   - `Get-ApItemBranch -Item <hashtable> -Config <hashtable>` → a story: `<branch_prefix>issue-<n>-<id>`; a PR: its head ref; a plan or audit item: `$null` (detached on the default branch, folder `_detached-<run-id>-<n>`).
   - `autopilot worktree prepare --item <run-id>/<index>` → prints the path. In the main clone it runs `git fetch --prune`, then one of:
     - `git worktree add -b <branch> <path> origin/<default>` for a new story;
@@ -605,10 +703,10 @@ It 'caps at max_tasks' { (Build-ApQueue $cfgMax2 @($snapMany) $state $now -Phase
     - worktrees whose branch's PR is merged or closed;
     - detached ones older than 1 day;
     - any untouched for more than 7 days.
-    It also runs `docker rm -f` on containers labeled `autopilot.item=<that item>`.
+    It also runs `docker rm -f` on containers labeled `autopilot.item=<that item>`, with `-Environment (Get-ApDockerContext).Env`.
 
 - [ ] **Step 1: Write the failing tests** with mocked `git`:
-  - path naming (`agent/issue-12-s1` → `...\.wt\agent-issue-12-s1`);
+  - path naming (`agent/issue-12-s1` → `.../.wt/agent-issue-12-s1`);
   - `..` is refused;
   - new story, PR and detached commands are exact;
   - a dirty existing worktree → exit 5, and no reset;
@@ -619,13 +717,13 @@ It 'caps at max_tasks' { (Build-ApQueue $cfgMax2 @($snapMany) $state $now -Phase
 
 ---
 
-### Task 7C: `autopilot sandbox` (Docker builds and tests)
+### Task 7C: `autopilot sandbox` (Docker builds and tests; the host behaviour needs Task 0 item M6)
 
 **Files:**
 - Create: `lib/sandbox.ps1`, `lib/cmd-sandbox.ps1`, `tests/sandbox.Tests.ps1`, `tests/golden/sandbox-args-*.txt`
 
 **Interfaces:**
-- Consumes: `Get-ApRepoConfig`, `Resolve-ApItemWorktree`, `Protect-ApText`, `Invoke-ApExternal`.
+- Consumes: `Get-ApRepoConfig`, `Resolve-ApItemWorktree`, `Protect-ApText`, `Invoke-ApExternal`, `Get-ApDockerContext` (Task 1).
 - Produces:
   - `Get-ApSandboxSource -WorktreePath` → `@{ Kind='dockerfile'|'devcontainer'|'none'; Path }`. It prefers `.autopilot/Dockerfile`. A `.devcontainer/devcontainer.json` with `image` uses that image; with `build.dockerfile` it uses that Dockerfile. Anything else (features, compose) → `none`, with a reason.
   - `Get-ApSandboxImageTag -Repo -WorktreePath` → `autopilot/<owner>__<repo>:<first 12 hex of SHA-256 over the Dockerfile + every lockfile present>`. Lockfiles: package-lock.json, pnpm-lock.yaml, yarn.lock, poetry.lock, requirements*.txt, Cargo.lock, go.sum, Gemfile.lock.
@@ -640,17 +738,18 @@ It 'caps at max_tasks' { (Build-ApQueue $cfgMax2 @($snapMany) $state $now -Phase
   - `autopilot sandbox run --item <id> -- setup|test|build|<argv...>`:
     1. Builds if needed.
     2. Runs `docker` with those arguments and a kill at `sandbox.timeout`.
-    3. Tees redacted output to `Runs\<run-id>\sandbox-<index>-<phase>.log` and prints the last 200 lines.
+    3. Tees redacted output to `Runs/<run-id>/sandbox-<index>-<phase>.log` and prints the last 200 lines.
     4. Exits with the container's code: 124 on timeout, 6 for `image: none` ("No sandbox for this repo: rely on CI").
 - Plan decision: `cmd` (an arbitrary argv) is allowed so agents can run one test file or a repro script. It always runs with `--network none`.
+- Every `docker` call (build, run, rm) passes `-Environment (Get-ApDockerContext).Env`, so it reaches Colima on macOS (Docker Desktop on Windows, later). The argument lists are the same on both OSes.
 
 - [ ] **Step 1: Write the failing tests.**
   - Golden argument lists for setup, test and cmd.
   - Source detection for: a Dockerfile, a devcontainer with `image`, a devcontainer with `build.dockerfile`, a devcontainer with only features → `none`.
   - The tag changes when the lockfile changes and not when `src/` changes.
   - Review Focus 9, a table of hostile inputs, each refused or rendered safe:
-    - an item whose worktree is a junction to `C:\`;
-    - a `cmd` argv containing `-v C:\:/host` (it stays an argument to the container's program, after the image name);
+    - an item whose worktree is a symlink to `/` (on Windows, a junction to `C:\`);
+    - a `cmd` argv containing `-v /:/host` or `-v C:\:/host` (it stays an argument to the container's program, after the image name);
     - a config `test: "x; docker ps"` (it runs inside `sh -c` in the container, with no socket);
     - `--privileged` never appears.
   - A timeout → exit 124 and the container is removed.
@@ -684,7 +783,7 @@ It 'caps at max_tasks' { (Build-ApQueue $cfgMax2 @($snapMany) $state $now -Phase
 
 ---
 
-### Task 9: Prompt templates, agent definitions and renderer (agent `model:` field needs Task 0 Step 5b)
+### Task 9: Prompt templates, agent definitions and renderer (sub-agents and the agent `model:` field need Task 0 item M3)
 
 **Files:**
 - Create: `templates/run-prompt.md`, `templates/planner-prompt.md`, `templates/worker-prompt.md`, `templates/mapper-prompt.md`, `templates/agents/{planner,implementer,implementer-escalation,reviewer,explorer,knowledge}.md`, `lib/prompt.ps1`, `tests/prompt.Tests.ps1`, `tests/golden/prompt-*.md`, `tests/golden/agents-*/`
@@ -744,7 +843,7 @@ It 'caps at max_tasks' { (Build-ApQueue $cfgMax2 @($snapMany) $state $now -Phase
 **The worker prompt must contain:**
 - "Do exactly the jobs listed in the brief, in that order".
 - Work **only** in the worktree named under `## Workspace`. Never touch the main clone or another worktree.
-- **Never run builds, tests, installs or repo scripts directly.** Use the `autopilot sandbox run` lines in the brief (`setup` once, then `test`/`build`, or `-- <argv>` for one test file or a repro). Never call `docker` or `wsl`. With "No sandbox", don't run repo code at all: push and rely on CI, and say so in the note.
+- **Never run builds, tests, installs or repo scripts directly.** Use the `autopilot sandbox run` lines in the brief (`setup` once, then `test`/`build`, or `-- <argv>` for one test file or a repro). Never call `docker`, `colima`, `limactl`, `wsl`, `launchctl` or `sudo` (plan decision: one list on every OS, so the rendered prompt doesn't depend on the platform). With "No sandbox", don't run repo code at all: push and rely on CI, and say so in the note.
 - Every commit message ends with `Autopilot-Run: <run-id>`.
 - Never push to `main`; never force-push; never merge unless the brief lists `merge`.
 - **`implement_story` section:**
@@ -826,57 +925,87 @@ It 'caps at max_tasks' { (Build-ApQueue $cfgMax2 @($snapMany) $state $now -Phase
 
 ---
 
-### Task 12: Enforcement: Claude deny rules and the GitHub ruleset (needs Task 0 Step 4)
+### Task 12: Enforcement: Claude deny rules, the agent-shell sandbox and the GitHub ruleset (needs Task 0 items M5, M7)
 
 **Files:**
-- Create: `lib/enforcement.ps1`, `tests/enforcement.Tests.ps1`
+- Create: `lib/enforcement.ps1`, `tests/enforcement.Tests.ps1`, `tests/golden/claude-sandbox-macos.json`
 
 **Interfaces:**
+- Consumes: `Get-ApPlatformPaths`, `Get-ApPlatformDefaults`, `Get-ApRepoConfig`.
 - Produces:
-  - `Get-ApDenyRules -Config <hashtable>` → `[string[]]`. It always includes the push-to-main and force-push rules, and rules denying direct `docker` and `wsl` commands. It includes the `gh pr merge` rule unless `merge.allowed` is true in at least one repo; the queue still controls per-repo merging. The **exact rule strings come from `docs/spike-results.md`**.
+  - `Get-ApDenyRules -Config <hashtable>` → `[string[]]`. It always includes the push-to-main and force-push rules, and one rule per entry of `(Get-ApPlatformDefaults).DenyCommands`: on macOS `Bash(docker:*)`, `Bash(colima:*)`, `Bash(limactl:*)`, `Bash(launchctl:*)`, `Bash(sudo:*)`; on Windows (later) `docker` and `wsl`. It includes the `gh pr merge` rule unless `merge.allowed` is true in at least one repo; the queue still controls per-repo merging. The **exact rule strings come from `docs/spike-results.md`** (item M5).
   - `Get-ApDenyRuleChanges -SettingsJson <string> -Managed <string[]> -Desired <string[]>` → a change list (`Area='claude-deny'`). It only adds and removes strings listed in state `managedDenyRules`.
   - `Get-ApRulesetPayload` → a hashtable for `POST repos/<r>/rulesets`: name `autopilot: protect main`, target branch `main` (the repo's default branch), with rules `deletion`, `non_fast_forward`, `pull_request` (0 approvals).
-  - `Get-ApAgentShellSandboxSettings -Config` → `$null` when `sandbox.agent_shell` is off. Otherwise it returns the Claude Code sandbox settings block (exact keys from spike item 15): writes allowed in `<workspace>/**/.wt/**` and the temp folder; reads denied for `~/.config/gh`, `%APPDATA%\GitHub CLI`, `~/.claude*`, `~/.ssh`; the network allowlist is the union of the per-repo registries (default `registry.npmjs.org`, `pypi.org`, `files.pythonhosted.org`); `git`, `gh` and `autopilot` are excluded. It is applied as change `Area='claude-sandbox'`, managing only those keys.
-  - `Invoke-ApChange` handles `claude-deny` (rewrites `permissions.deny` in the agent user's `~/.claude/settings.json`, keeping other keys) and `ruleset` (create or update by name). A 403/422 response becomes a **warning** finding; it never throws.
+  - `Get-ApAgentShellSandboxSettings -Config` → `$null` when `sandbox.agent_shell` resolves to off. On macOS it resolves to **on** by default (`auto`, Task 3). Otherwise it returns the Claude Code sandbox settings block (exact keys and `excludedCommands` from spike item M7):
+    - writes allowed in `<workspace>/**/.wt/**` and `(Get-ApPlatformPaths).TempDir`;
+    - reads denied for every `(Get-ApPlatformPaths).SecretReadDenyPaths` entry (macOS: `~/.config/gh`, `~/.claude*`, `~/.ssh`, `~/Library/Keychains`);
+    - all access (read, write, connect) denied for every `(Get-ApPlatformDefaults).ExtraSandboxDenyPaths` entry (macOS: `~/.colima/**`, which holds the Docker socket);
+    - the network allowlist is the union of the per-repo registries (default `registry.npmjs.org`, `pypi.org`, `files.pythonhosted.org`);
+    - `git`, `gh` and `autopilot` are excluded, so `autopilot sandbox` stays the only door to Docker.
+    It is applied as change `Area='claude-sandbox'`, managing only those keys.
+  - `Invoke-ApChange` handles `claude-deny` (rewrites `permissions.deny` in `(Get-ApPlatformPaths).ClaudeSettingsPath`, keeping other keys), `claude-sandbox` (same file) and `ruleset` (create or update by name). A 403/422 response becomes a **warning** finding; it never throws.
 
 - [ ] **Step 1: Write the failing tests.**
   - Merge off → the rules include the merge rule.
   - Merge on in one repo → they don't.
   - The user's own deny rules are untouched when ours change.
   - An identical state produces no changes.
-  - The deny rules include `docker` and `wsl`.
-  - `agent_shell` off → no `claude-sandbox` change; on → the block matches a golden file, and unrelated keys in `settings.json` are untouched.
+  - **Review Focus 11:** on macOS, the deny rules include `Bash(docker:*)`, `Bash(colima:*)`, `Bash(limactl:*)`, `Bash(launchctl:*)` and `Bash(sudo:*)`.
+  - `agent_shell: false` → no `claude-sandbox` change.
+  - **Review Focus 11:** `agent_shell: auto` on macOS → a `claude-sandbox` change whose block matches `tests/golden/claude-sandbox-macos.json`: it denies all access to `~/.colima/**`, denies reads of `~/Library/Keychains`, and excludes `autopilot`. Unrelated keys in `settings.json` are untouched.
   - The ruleset payload matches the spec.
   - A mocked 403 → a warning finding and no throw.
 - [ ] **Step 2: FAIL → Step 3: implement → Step 4: PASS.**
-- [ ] **Step 5: Commit.** `feat: Claude deny rules and optional main ruleset`
+- [ ] **Step 5: Commit.** `feat: Claude deny rules, agent-shell sandbox, optional main ruleset`
 
 ---
 
-### Task 13: Cloudroom loop (needs Task 0 Steps 1, 3, 6)
+### Task 13M: launchd schedule adapter (macOS; needs Task 0 item M8)
+
+Replaces Task 13 (Cloudroom loop) for now. Task 13 moves to "Later: Windows layer" and implements the same functions for Windows.
 
 **Files:**
-- Create: `lib/loops.ps1`, `tests/loops.Tests.ps1`
+- Modify: `lib/platform/macos.ps1`
+- Create: `tests/platform-macos.Tests.ps1`, `tests/golden/launchd-run-weekdays.plist`, `tests/golden/launchd-run-at.plist`, `tests/fixtures/macos/launchctl-print-*.txt` (recorded in the spike)
 
 **Interfaces:**
-- Produces:
-  - `Get-ApLoopSpec -Config <hashtable> -Paths <hashtable>` → `@{ Name='autopilot'; ProjectPath=<workspace>; Harness='claude-code'; Cron=[string[]]; Timezone; PromptPath=<Generated>\run-prompt.md }`.
-  - `Get-ApLoop` → the current loop as the same shape, or `$null`.
-  - `Get-ApLoopChange -Desired -Actual` → `$null` or `@{ Area='loop'; Action='create'|'update'; Diff }`.
-  - `Invoke-ApChange` handles `loop`: it calls `room-cli` with the exact syntax from the spike, or, when `docs/spike-results.md` says the CLI can't manage loops, **runs the manual guide**:
-    1. Print every field.
-    2. Copy the prompt with `Set-Clipboard`.
-    3. Wait for Enter.
-    4. Re-read with `Get-ApLoop`, if the CLI can list loops; otherwise ask the user to confirm.
-  - When `ConvertTo-ApCron` returns more than one entry and the loop accepts only one cron, the spike decides: either several loops `autopilot`, `autopilot-2`, …, or one loop running every 15 minutes, with `Test-ApScheduledNow` in `autopilot queue` returning an empty queue outside the configured times. Record that choice in this task when you implement it.
+- Consumes: `Get-ApScheduleSlots` (Task 4), `Get-ApPaths`, `Get-ApPlatformPaths`, `Invoke-ApExternal`.
+- Produces (the scheduler part of the adapter contract, in `lib/platform/macos.ps1`):
+  - `ConvertTo-ApLaunchdPlist -Label <string> -ProgramArguments <string[]> [-Slots <array>] -StdOut <string> -StdErr <string> -Environment <hashtable> [-RunAtLoad]` → the plist XML as a string. Pure and deterministic: keys in a fixed order (`Label`, `ProgramArguments`, `EnvironmentVariables`, `StartCalendarInterval`, `RunAtLoad`, `StandardOutPath`, `StandardErrorPath`); slots in `Get-ApScheduleSlots` order; a slot's `Weekday` and `Hour` keys are left out when `$null`; LF line endings; UTF-8 without BOM. Task 15A reuses it for Colima.
+  - `Get-ApRunPlistText -Config <hashtable>` → the plist for `dev.autopilot.run`:
+    - `ProgramArguments` = `(Get-ApPlatformPaths).LauncherPath`, `run` (that is, `/usr/local/bin/autopilot run`);
+    - `StartCalendarInterval` from `Get-ApScheduleSlots $Config.schedule`;
+    - `StandardOutPath` / `StandardErrorPath` = `launchd.out` / `launchd.err` under `(Get-ApPaths).Logs`, as absolute paths;
+    - `EnvironmentVariables.PATH` = `/usr/local/bin:/opt/homebrew/bin:<home>/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin` (plan decision: launchd gives jobs a minimal `PATH`, Homebrew lives in `/opt/homebrew/bin` on Apple silicon, and Claude Code's native installer uses `~/.local/bin`). Keep it as the constant `$ApMacJobPath`, with `<home>` expanded.
+  - `Get-ApLaunchAgentsDir` → `Join-Path $HOME 'Library/LaunchAgents'`. Tests mock it to a `TestDrive:` folder.
+  - `Get-ApScheduleState` → `@{ Registered:[bool]; PlistPath; PlistText:[string|null]; Loaded:[bool] }`. It reads `<LaunchAgentsDir>/dev.autopilot.run.plist`, and runs `launchctl print gui/<uid>/dev.autopilot.run` (exit 0 → `Loaded`). `<uid>` comes from `id -u`.
+  - `Get-ApScheduleChange -Config <hashtable>` → `$null` when the file text equals `Get-ApRunPlistText` and the job is loaded; otherwise `@{ Area='schedule'; Action='create'|'update'; Id='dev.autopilot.run'; PlistPath; Text; Diff }`. `Diff` is a line diff of the old and new plist (empty for `create`).
+  - `Invoke-ApScheduleChange -Change <hashtable>` → `@{ Platform='macos'; Id='dev.autopilot.run' }` (Task 14 records it in state `schedule`). It:
+    1. creates the LaunchAgents folder if needed and writes `Text` to `PlistPath`;
+    2. runs `launchctl bootout gui/<uid>/dev.autopilot.run` when the job is loaded (its exit code is ignored);
+    3. runs `launchctl bootstrap gui/<uid> <PlistPath>`; a non-zero exit throws `ApExternalError`.
+  - `Remove-ApSchedule` → bootout, then delete `dev.autopilot.run.plist`. It never touches any other plist.
+  - `Get-ApSchedulerStatus -State <hashtable>` → `@{ Registered; Loaded; LastExitStatus:[int|null]; Paused:[bool] }`. `LastExitStatus` is parsed from the `launchctl print` line format recorded in the spike (`$null` if the job never ran). `Paused` is `State.paused` (kept by `autopilot run`, Task 14A).
+  - `Test-ApPlatformConfig -Config <hashtable>` → findings in the `Test-ApConfig` shape. macOS: an **error** on `schedule.timezone` when it is set and isn't the Mac's own zone (`Get-ApLocalTimeZoneId`, a one-line wrapper over `[TimeZoneInfo]::Local.Id`, so tests can mock it). Message: "launchd runs in the Mac's timezone (<id>); set schedule.timezone to it or leave it empty". Plan decision: launchd has no timezone setting, and converting times would break at daylight-saving changes.
 
-- [ ] **Step 1: Write the failing tests** with `room-cli` outputs recorded during the spike:
-  - no loop → create;
-  - same → `$null`;
-  - a different cron → update with a diff;
-  - a loop named something else → ignored.
-- [ ] **Step 2: FAIL → Step 3: implement → Step 4: PASS.**
-- [ ] **Step 5: Commit.** `feat: Cloudroom loop management`
+- [ ] **Step 1: Write the failing tests.**
+  - Golden plists: (a) `every: 15m, between: 08:00-20:00, days: mon-fri` → `launchd-run-weekdays.plist` (240 slots, each with `Weekday`, `Hour` and `Minute`); (b) `at: ['07:00','22:30']`, every day → `launchd-run-at.plist` (2 slots, no `Weekday`).
+  - `plutil -lint` accepts both golden files.
+  - Rendering the same config twice gives identical text.
+  - With mocked `launchctl`, `id` and `Get-ApLaunchAgentsDir`:
+    - no plist → `create`;
+    - same text and loaded → `$null`;
+    - same text but not loaded → `update`;
+    - a changed schedule → `update` with a non-empty `Diff`;
+    - `Invoke-ApScheduleChange` on a loaded job calls exactly `launchctl bootout gui/501/dev.autopilot.run`, then `launchctl bootstrap gui/501 <path>`;
+    - a bootstrap exit 5 → throws;
+    - `Remove-ApSchedule` leaves `com.example.other.plist` in the same folder untouched.
+  - `Get-ApSchedulerStatus` reads `LastExitStatus = 1` from a recorded `launchctl print` fixture, and `Paused` from the state passed in.
+  - `Test-ApPlatformConfig`: `schedule.timezone: Asia/Tokyo` with `Get-ApLocalTimeZoneId` mocked to `Europe/Berlin` → an error on `schedule.timezone`; `$null` or `Europe/Berlin` → no finding.
+- [ ] **Step 2: Run and see FAIL.**
+- [ ] **Step 3: Implement.** Build the plist with an XML writer (not string concatenation), and escape every value.
+- [ ] **Step 4: Run → PASS.**
+- [ ] **Step 5: Commit.** `feat: launchd schedule adapter for macOS`
 
 ---
 
@@ -886,11 +1015,13 @@ It 'caps at max_tasks' { (Build-ApQueue $cfgMax2 @($snapMany) $state $now -Phase
 - Create: `lib/state.ps1`, `lib/apply.ps1`, `tests/apply.Tests.ps1`
 
 **Interfaces:**
-- Consumes: Tasks 3, 9, 10, 11, 12, 13.
+- Consumes: Tasks 3, 9, 10, 11, 12, 13M (the platform's scheduler functions; Task 13 on Windows, later).
 - Produces:
-  - `Read-ApState` / `Save-ApState -State <hashtable>`. Shape: `{ agentUser, useCurrentAccount, logIssues:{repo:number}, managedDenyRules:[], managedAgentFiles:[], lastAudit:{repo:iso-date}, loopName, skippedSteps:[] }`. Also `autopilot state audited --repo <r>`, which sets `lastAudit[repo]` to now (used by `audit_knowledge`, Task 9).
-  - `Get-ApApplyPlan -Config <hashtable> -State <hashtable>` → `@{ Findings; Changes; PromptDiffs }`. It also includes the clone step (`Area='clone'`) for repos missing from `workspace`.
-  - `Invoke-ApApply [-Yes]` → exit code. It validates (offline and online); any error → print and exit 1. It prints the plan. With no changes and no prompt diffs, it prints "Nothing to change" and exits 0 **without asking**. Otherwise it asks Y/n (skipped by `-Yes`), executes the changes in order (clone, labels, log issues, prompts written to `Generated\{run,planner,worker,mapper}-prompt.md`, agent definitions, deny rules, ruleset, loop), and saves state.
+  - `Read-ApState` / `Save-ApState -State <hashtable>`. Shape: `{ agentUser, useCurrentAccount, logIssues:{repo:number}, managedDenyRules:[], managedAgentFiles:[], lastAudit:{repo:iso-date}, schedule:{platform, id}, skippedSteps:[] }`. `schedule` replaces the old `loopName`; it holds what `Invoke-ApScheduleChange` returned. Task 14A adds the run fields.
+  - `autopilot state audited --repo <r>`, which sets `lastAudit[repo]` to now (used by `audit_knowledge`, Task 9).
+  - `autopilot state set <key> <value>` (moved here from the old Task 17; `install.sh` uses it). Only `useCurrentAccount` (`true`/`false`) may be set; any other key exits 1 (plan decision).
+  - `Get-ApApplyPlan -Config <hashtable> -State <hashtable>` → `@{ Findings; Changes; PromptDiffs }`. It also includes the clone step (`Area='clone'`) for repos missing from `workspace`, the findings of `Test-ApPlatformConfig`, and the schedule change from `Get-ApScheduleChange -Config` (`Area='schedule'`).
+  - `Invoke-ApApply [-Yes]` → exit code. It validates (offline and online); any error → print and exit 1. It prints the plan. With no changes and no prompt diffs, it prints "Nothing to change" and exits 0 **without asking**. Otherwise it asks Y/n (skipped by `-Yes`), executes the changes in order (clone, labels, log issues, prompts written to `Generated/{run,planner,worker,mapper}-prompt.md`, agent definitions, deny rules, agent-shell sandbox, ruleset, schedule), and saves state. `Invoke-ApChange` sends `Area='schedule'` to `Invoke-ApScheduleChange` and stores its result in state `schedule`.
   - **Agent definitions** (`Area='agent-def'`): write each `Agents` file to the agent user's `~/.claude/agents/<name>.md` when it differs. Only files listed in state `managedAgentFiles`, or new names that don't exist yet, are written. A file with our name but **without** the managed marker is left alone, and becomes an error finding ("rename your agent `<name>`").
   - Prompt diff: `git diff --no-index --color` between the existing generated file and a temporary new one.
 
@@ -902,8 +1033,57 @@ It 'caps at max_tasks' { (Build-ApQueue $cfgMax2 @($snapMany) $state $now -Phase
   - Generated prompts and state are saved.
   - Agent definitions: a changed `models.implementer` → exactly one `agent-def` change; an existing unmanaged `planner.md` → an error finding and no overwrite.
   - No secret in the saved state: the state JSON passed through `Test-ApContainsSecret` is false.
-- [ ] **Step 2: FAIL → Step 3: implement** (wire `apply` into `Invoke-ApCli`) **→ Step 4: PASS.**
+  - A `schedule` change (mocked `Get-ApScheduleChange`) runs last, through a mocked `Invoke-ApScheduleChange`, and its result lands in state `schedule`.
+  - A `Test-ApPlatformConfig` error → exit 1 and no changes.
+  - `autopilot state set useCurrentAccount true` writes it; `autopilot state set paused false` → exit 1.
+- [ ] **Step 2: FAIL → Step 3: implement** (wire `apply` and `state` into `Invoke-ApCli`) **→ Step 4: PASS.**
 - [ ] **Step 5: Commit.** `feat: autopilot apply with plan and confirmation`
+
+---
+
+### Task 14A: `autopilot run` and `autopilot resume` (core; needs Task 0 items M1, M2)
+
+New core command, OS-agnostic. On macOS the LaunchAgent from Task 13M calls it. It comes after Task 14 because it uses `Read-ApState` / `Save-ApState`.
+
+**Files:**
+- Create: `lib/run.ps1`, `tests/run.Tests.ps1`
+- Modify: `lib/exec.ps1` (streaming helper), `lib/platform/macos.ps1` (`Get-ApClaudeAuthEnv`), `lib/state.ps1` (run fields)
+
+**Interfaces:**
+- Consumes: `Read-ApConfig`, `Get-ApPaths`, `Read-ApState`, `Save-ApState`, `Test-ApPaused`, `Test-ApInWindow` (Task 4), `ConvertFrom-ApDuration`, `Protect-ApText`.
+- Produces:
+  - `Invoke-ApExternalStreaming -Name <string> -Arguments <string[]> [-WorkingDirectory <string>] [-Environment <hashtable>] -Timeout <TimeSpan> -LogPath <string>` → `@{ ExitCode:int; TimedOut:[bool] }` (in `lib/exec.ps1`). Every stdout and stderr line goes through `Protect-ApText`, then is appended to `LogPath` and written to the console. On timeout it kills the whole process tree (`Process.Kill($true)`) and returns `ExitCode=124, TimedOut=$true`. Task 19A uses it too.
+  - `$ApClaudeHeadlessArgs` (`[string[]]`, in `lib/run.ps1`): the permission flags from spike item M2, for example `@('--permission-mode','<mode>')`, plus `--allowedTools …` if M2 says it's needed. Task 19A uses it too.
+  - `Get-ApClaudeAuthEnv` (adapter function; macOS in `lib/platform/macos.ps1`) → the extra environment for a headless Claude process.
+    - When the constant `$ApUseSetupToken` (spike M1) is `$false`: `@{}`; the Keychain login is used as is.
+    - When it is `$true`: runs `security find-generic-password -a <user> -s dev.autopilot.claude-token -w` and returns `@{ CLAUDE_CODE_OAUTH_TOKEN = <output> }`. A missing item throws `ApAuthError` "no Claude token in the Keychain; run `autopilot setup` (step 5)". The value is never logged or written to a file.
+  - State fields (add to `Read-ApState` defaults): `paused:[bool]` (false), `consecutiveFailures:int` (0), `pausedAt`, `lastRun:{ at; exitCode; log }`.
+  - `Invoke-ApRun [-Force] -Now <DateTimeOffset>` → exit code. In order:
+    1. Read the config and state. Every invocation appends one line to `Logs/runs.log`: the time, then `skipped:<reason>`, `exit <code>` or `timeout`, then the log path (plan decision).
+    2. `state.paused` → skip with reason `paused` (print "paused after 3 failures; run `autopilot resume`"), exit 0.
+    3. Unless `-Force`: `Test-ApPaused` → skip (`pause-date`); not `Test-ApInWindow` → skip (`outside-window`). Exit 0. A skip never changes the counters.
+    4. `Generated/run-prompt.md` missing → print "run `autopilot apply` first", exit 1. This does not count as a failure (plan decision: it's a setup error, not a failed run; `doctor` flags it).
+    5. Run `Invoke-ApExternalStreaming -Name claude -Arguments (@('-p', <text of run-prompt.md>, '--model', $Config.models.run_lead) + $ApClaudeHeadlessArgs) -WorkingDirectory <workspace> -Environment (Get-ApClaudeAuthEnv) -Timeout (<run.max_duration> + 30m) -LogPath Logs/<yyyyMMdd-HHmmss>.log`. The timestamp is in the schedule's timezone, like the run id.
+    6. Exit 0 → `consecutiveFailures = 0`. Any other exit (124 on timeout included) → `consecutiveFailures += 1`; when it reaches **3**, set `paused = true` and `pausedAt = Now`, and print why. Save `lastRun` and the state.
+    7. Return Claude's exit code.
+  - `Invoke-ApResume` → sets `paused = false` and `consecutiveFailures = 0`, saves state, prints "resumed", exit 0.
+  - CLI: `autopilot run [--force]` and `autopilot resume`. Plan decision: `--force` ignores the window and pause dates (for manual runs and Task 20), but never `state.paused`.
+  - The lock stays with the run prompt (Task 9 Step 1); `autopilot run` doesn't take it.
+
+- [ ] **Step 1: Write the failing tests.** Mock `Invoke-ApExternalStreaming`, `Get-ApClaudeAuthEnv`, `Read-ApState` and `Save-ApState` with `-ModuleName Autopilot`, unless stated.
+  - `state.paused` → no `claude` call, exit 0, and `runs.log` has `skipped:paused`.
+  - A pause date → no call; outside the window → no call; `-Force` outside the window → one call.
+  - The happy path: arguments exactly `@('-p', <prompt text>, '--model', 'haiku') + $ApClaudeHeadlessArgs`; `WorkingDirectory` = the config's `workspace`; `Timeout` = 4h30m for the default config.
+  - Exit 0 after two failures → `consecutiveFailures` 0.
+  - **Review Focus 10:** three failing runs in a row → `paused` true after the third; a fourth invocation makes no call; a skipped run in between doesn't change the counter; a timeout (`ExitCode=124, TimedOut=$true`) counts as a failure.
+  - `Invoke-ApResume` clears both fields.
+  - No mocks for this one: `Invoke-ApExternalStreaming` on `pwsh -NoProfile -Command "Write-Output ghp_abcdefghijklmnopqrstuvwxyz12; exit 2"` → `ExitCode` 2 and `[REDACTED]` in the log file; on `Start-Sleep 5` with a 1 s timeout → 124 and `TimedOut`.
+  - The auth value never reaches the log: `Get-ApClaudeAuthEnv` mocked to return `sk-ant-oat01-abcdefghijklmnopqrstuvwxyz`; the log file passes `Test-ApContainsSecret` = false.
+  - `Get-ApClaudeAuthEnv` with `$ApUseSetupToken` true and a mocked `security` exit 44 → throws `ApAuthError`.
+- [ ] **Step 2: Run and see FAIL.**
+- [ ] **Step 3: Implement** (wire `run` and `resume` into `Invoke-ApCli`).
+- [ ] **Step 4: Run → PASS.**
+- [ ] **Step 5: Commit.** `feat: autopilot run and resume`
 
 ---
 
@@ -914,10 +1094,10 @@ It 'caps at max_tasks' { (Build-ApQueue $cfgMax2 @($snapMany) $state $now -Phase
 
 **Interfaces:**
 - Produces:
-  - Step object: `@{ Id; Number; Title; Why; Check=[scriptblock]; Do=[scriptblock]; Verify=[scriptblock]; HelpSection=<string>; NeedsClaude=[bool] }`. `Check` and `Verify` return `[bool]`; `Do` returns nothing and may throw.
+  - Step object: `@{ Id; Number; Title; Why; Check=[scriptblock]; Do=[scriptblock]; Verify=[scriptblock]; HelpSection=<string>; NeedsClaude=[bool]; Platforms=[string[]] }`. `Platforms` defaults to `@('macos','windows')`. `Check` and `Verify` return `[bool]`; `Do` returns nothing and may throw.
   - `Invoke-ApStep -Step <hashtable> [-ClaudeAvailable]` → `'done'|'skipped-already'|'skipped-by-user'|'failed'`.
-  - `New-ApHelpContext -Step <hashtable> -ErrorText <string> -DoctorText <string>` → the path of a redacted markdown file in `$env:TEMP` (or `[IO.Path]::GetTempPath()`).
-  - `Invoke-ApClaudeHelp -ContextPath <string>` runs `claude` interactively with: "Read <path>. Help me fix this autopilot setup step on this Windows PC. Explain before running commands."
+  - `New-ApHelpContext -Step <hashtable> -ErrorText <string> -DoctorText <string>` → the path of a redacted markdown file in `(Get-ApPaths).Temp` (the platform's `TempDir`).
+  - `Invoke-ApClaudeHelp -ContextPath <string>` runs `claude` interactively with: "Read <path>. Help me fix this autopilot setup step on this computer (<Get-ApPlatform>). Explain before running commands."
   - `Write-ApStepResult`, `Read-ApChoice -Options <string[]>`.
 
 - [ ] **Step 1: Write the failing tests** with `Read-ApChoice` and `Invoke-ApClaudeHelp` mocked:
@@ -933,72 +1113,149 @@ It 'caps at max_tasks' { (Build-ApQueue $cfgMax2 @($snapMany) $state $now -Phase
 
 ---
 
-### Task 16: User-phase setup steps and `autopilot setup` (needs Task 0 Steps 2, 5, 6)
+### Task 15A: macOS host adapter: agent user, Colima, always-on, editor (needs Task 0 items M1, M6)
 
 **Files:**
-- Create: `lib/steps/03-user-tools.ps1`, `04-github.ps1`, `05-claude.ps1`, `06-cloudroom.ps1`, `07-always-on.ps1`, `08-config.ps1`, `09-apply.ps1`, `10-test-offer.ps1`, `lib/cmd-setup.ps1`, `tests/setup.Tests.ps1`
+- Modify: `lib/platform/macos.ps1`
+- Create: `tests/platform-macos-host.Tests.ps1`, `tests/golden/launchd-colima.plist`, `tests/fixtures/macos/{pmset-g-ok,pmset-g-sleep10,dscl-agent,colima-status-running,colima-status-stopped}.txt`
 
 **Interfaces:**
-- Consumes: `Invoke-ApStep`, `Invoke-ApApply`, `Test-ApConfig`, `Get-ApPaths`, `Read-ApState`.
-- Produces: `Get-ApSetupSteps` → the step objects 3–10 (user phase), per the spec's table. `Invoke-ApSetup` runs them in order, stops on `'failed'`, and records `'skipped-by-user'` in state `skippedSteps`.
+- Consumes: `Invoke-ApExternal`, `ConvertTo-ApLaunchdPlist`, `Get-ApLaunchAgentsDir` and `$ApMacJobPath` (Task 13M), `Get-ApDockerContext`, `Get-ApPaths`.
+- Produces (adapter functions, macOS):
+  - `Test-ApAgentUser [-Name 'agent']` → `@{ Exists:[bool]; IsAdmin:[bool]; IsCurrent:[bool] }`. `Exists`: `dscl . -read /Users/<name>` exits 0. `IsAdmin`: `dseditgroup -o checkmember -m <name> admin` exits 0. `IsCurrent`: `id -un` equals the name.
+  - `Test-ApLoginSession` → `[bool]`: `launchctl print gui/<uid>` exits 0 for the agent user.
+  - `Get-ApColimaPlistText -Workspace <string>` → the plist for `dev.autopilot.colima`, built with `ConvertTo-ApLaunchdPlist`:
+    - `ProgramArguments` = `/opt/homebrew/bin/colima` (or the `colima` found on `$ApMacJobPath`), `start`, `--cpu`, `4`, `--memory`, `8`, `--mount-type`, `virtiofs`, `--mount`, `<workspace>:w`;
+    - `RunAtLoad` true, no `KeepAlive` (plan decision: `colima start` exits once the VM is up; a stopped VM is caught by `Test-ApDockerHost` and restarted by setup step 06);
+    - output to `colima.out` / `colima.err` under `(Get-ApPaths).Logs`; `EnvironmentVariables.PATH` = `$ApMacJobPath`.
+    Plan decision: `--mount <workspace>:w` is added to the spec's `colima start` flags, so the VM sees only the workspace (spike M6 confirms it).
+  - `Test-ApDockerHost` → `@{ Ok:[bool]; Detail:[string] }`: `colima status` exits 0, and `docker info --format '{{.ServerVersion}}'` with `-Environment (Get-ApDockerContext).Env` exits 0. `Detail` names the first thing that failed.
+  - `Start-ApDockerHost -Workspace <string>` → nothing; throws on failure. It writes `<LaunchAgentsDir>/dev.autopilot.colima.plist` when the text differs, boots it out and back in (`launchctl bootout` / `bootstrap gui/<uid>`, as in Task 13M), then polls `Test-ApDockerHost` every 5 s for up to 5 minutes (plan decision). On timeout it throws with the last `colima status` output.
+  - `Get-ApAlwaysOnStatus` → `@{ SleepNever:[bool]; AutoRestart:[bool]; FastUserSwitching:[bool]; AdminCommand:[string] }`. From `pmset -g` (`sleep 0`, `autorestart 1`) and `defaults read /Library/Preferences/.GlobalPreferences MultipleSessionEnabled` (`1`). `AdminCommand` = `sudo pmset -a sleep 0 disksleep 0 autorestart 1 && sudo defaults write /Library/Preferences/.GlobalPreferences MultipleSessionEnabled -bool true`.
+  - `Invoke-ApEditFile -Path <string>` → nothing. With `$env:EDITOR` set, it runs that editor in the terminal and waits. Otherwise it prints "Save, then quit TextEdit (⌘Q) to continue." and runs `open -W -n -e <path>` (a new TextEdit instance; `-W` returns when it quits). Plan decision.
 
-Step specifics:
-- **03:** check `claude` and Cloudroom (install methods from the spike). Machine-wide tools, Docker included, are only version-checked here. Also check that `docker info` answers as the agent user. If it doesn't, the Do step starts Docker Desktop and waits up to 3 minutes; if the user isn't in `docker-users`, it prints the one admin command. When `sandbox.agent_shell` is on, check that `srt` is installed (spike item 15).
+- [ ] **Step 1: Write the failing tests** with mocked externals:
+  - `Get-ApColimaPlistText -Workspace /Users/agent/agent/repos` matches `launchd-colima.plist`, and `plutil -lint` accepts it.
+  - `Test-ApAgentUser`: `dscl` exit 0 and `dseditgroup` exit 67 → `Exists` true, `IsAdmin` false.
+  - `Get-ApAlwaysOnStatus`: the `pmset-g-ok` fixture → `SleepNever` and `AutoRestart` true; `pmset-g-sleep10` → `SleepNever` false.
+  - `Test-ApDockerHost`: `colima status` exit 1 → `Ok` false, `Detail` mentions colima; both OK → `Ok` true; the `docker` call received `DOCKER_HOST` through `-Environment`.
+  - `Start-ApDockerHost`: `Test-ApDockerHost` mocked to turn OK on the third poll (with `Start-Sleep` mocked) → no throw, and exactly one `launchctl bootstrap`; never OK → throws after the cap.
+  - `Invoke-ApEditFile` with no `EDITOR` → exactly `open -W -n -e <path>`.
+- [ ] **Step 2: Run and see FAIL.**
+- [ ] **Step 3: Implement.**
+- [ ] **Step 4: Run → PASS.**
+- [ ] **Step 5: Commit.** `feat: macOS host adapter (agent user, Colima, always-on, editor)`
+
+---
+
+### Task 16: User-phase setup steps and `autopilot setup` (needs Task 0 items M1, M6)
+
+**Files:**
+- Create: `lib/steps/03-user-tools.ps1`, `04-github.ps1`, `05-claude.ps1`, `06-docker-host.ps1`, `07-always-on.ps1`, `08-config.ps1`, `09-apply.ps1`, `10-test-offer.ps1`, `lib/cmd-setup.ps1`, `tests/setup.Tests.ps1`
+
+**Interfaces:**
+- Consumes: `Invoke-ApStep`, `Invoke-ApApply`, `Test-ApConfig`, `Test-ApConfigOnline`, `Test-ApPlatformConfig`, `Get-ApPaths`, `Read-ApState`, and the adapter functions `Get-ApPlatform`, `Get-ApPlatformDefaults`, `Test-ApDockerHost`, `Start-ApDockerHost`, `Get-ApAlwaysOnStatus`, `Invoke-ApEditFile`, `Get-ApClaudeAuthEnv`.
+- Produces: `Get-ApSetupSteps` → the step objects 3–10 (user phase), per the spec's table, keeping only steps whose `Platforms` contains `Get-ApPlatform`. `Invoke-ApSetup` runs them in order, stops on `'failed'`, and records `'skipped-by-user'` in state `skippedSteps`.
+- The step files are core: they call adapter functions and never test the OS themselves. Every step in this task has `Platforms = @('macos','windows')`. The Windows layer adds its own Windows-only step later (Task 16W).
+
+Step specifics (macOS values come from the adapter):
+- **03:**
+  - Check each of `(Get-ApPlatformDefaults).RequiredTools` by its version command (macOS: `git`, `gh`, `claude`, `pwsh`, `docker`, `colima`, `rg`).
+  - A missing Homebrew tool → print "run the one line once more as an admin user" and fail; the user phase never installs machine-wide tools.
+  - A missing `claude` → Do runs Anthropic's native installer, `/bin/zsh -c 'curl -fsSL https://claude.ai/install.sh | bash'`, then re-checks (it also looks in `~/.local/bin`).
+  - When `sandbox.agent_shell` resolves on: check what spike M7 says Claude Code's sandbox needs on macOS (Seatbelt is built in, so normally nothing).
 - **04:**
   - Print the exact PAT permission list from the spec's Constraints, plus Administration when `protect_main_on_github` is on.
-  - `Start-Process` the URL `https://github.com/settings/personal-access-tokens/new`.
+  - `Start-Process` the URL `https://github.com/settings/personal-access-tokens/new` (it opens the default browser on macOS too).
   - `Read-Host -AsSecureString`, then pipe it to `gh auth login --with-token` through `-InputText`; never store it in a variable that gets logged.
   - Verify with `gh repo view` per configured repo. Before the config exists, use `gh auth status`.
-- **05:** the sign-in and status commands from the spike.
-- **06:** launch Cloudroom, poll `room-cli status --json` every 5 s for up to 10 minutes, then the telemetry hint.
-- **07:**
-  - Check that `powercfg /query` shows AC standby is 0, and that the Cloudroom startup entry exists (method from the spike).
-  - Only the startup entry is "Do". Auto sign-in prints the guided steps.
-- **08:** copy the template if missing, `notepad.exe` it with `-Wait`, then `Test-ApConfig` + `Test-ApConfigOnline`. Verify = no errors.
-- **09:** `Invoke-ApApply`. **10:** offer `autopilot test`.
+- **05:**
+  - Check and sign in with the commands from spike M1.
+  - If `$ApUseSetupToken` (Task 14A) is `$true`: after the sign-in, run `claude setup-token` interactively, then run `security add-generic-password -U -a <user> -s dev.autopilot.claude-token -w` with `-w` as the **last** argument and no value, so `security` itself prompts for the token. autopilot never sees it.
+  - Verify: the status command succeeds, and, with the fallback on, `Get-ApClaudeAuthEnv` returns without throwing (its value is never printed).
+- **06 (Docker host):** Check = `Test-ApDockerHost`.Ok and the `dev.autopilot.colima` job is loaded. Do = `Start-ApDockerHost -Workspace <config workspace, or the platform default before the config exists>`. Verify = `Test-ApDockerHost`.Ok.
+- **07 (Always on):**
+  - Check = every field of `Get-ApAlwaysOnStatus` is true.
+  - Do = print `AdminCommand` ("run this as an admin user, then press Enter") and re-check; the user phase never runs `sudo`.
+  - Always print the guided steps for staying logged in (fast user switching: switch back to your own account without logging `agent` out) and for automatic login after a restart (System Settings → Users & Groups; not possible with FileVault on). Never set them silently.
+- **08:** copy the template if missing, `Invoke-ApEditFile` it, then `Test-ApConfig` + `Test-ApConfigOnline` + `Test-ApPlatformConfig`. Verify = no errors.
+- **09:** `Invoke-ApApply` (this loads the `dev.autopilot.run` LaunchAgent). **10:** offer `autopilot test`.
+- `HelpSection` for each step names the matching part of the README's "Troubleshooting (macOS)" section (written in Task 20).
 
 - [ ] **Step 1: Write the failing tests.**
-  - `Get-ApSetupSteps` returns steps 3–10 in order, each with non-empty `Why` and `HelpSection`.
+  - `Get-ApSetupSteps` on macOS returns steps 3–10 in order, each with non-empty `Why` and `HelpSection`, and step 06 is "Docker host".
+  - A step with `Platforms = @('windows')` is left out on macOS (add a fake one in the test).
   - In step 04, the PAT never reaches a log: a mocked `Invoke-ApExternal` receives it only via `-InputText`, and the transcript file passes `Test-ApContainsSecret` = false.
+  - In step 05 with the fallback on, the `security add-generic-password` call ends with `-w`, and no argument or `-InputText` holds a token.
+  - Step 06: `Test-ApDockerHost` not OK → Do calls `Start-ApDockerHost` once.
+  - Step 07: `SleepNever` false → the `AdminCommand` text is printed and no `sudo` call is made.
   - `Invoke-ApSetup` stops at the first `'failed'`.
-- [ ] **Step 2: FAIL → Step 3: implement** (wire `setup` into `Invoke-ApCli`; `Start-Transcript` into `Logs\<timestamp>.log`, redacted at the end) **→ Step 4: PASS.**
+- [ ] **Step 2: FAIL → Step 3: implement** (wire `setup` into `Invoke-ApCli`; `Start-Transcript` into `Logs/<timestamp>.log`, redacted at the end) **→ Step 4: PASS.**
 - [ ] **Step 5: Commit.** `feat: guided user-phase setup`
 
 ---
 
-### Task 17: Bootstrap `install.ps1` (Windows PowerShell 5.1, admin phase and hand-off)
+### Task 17M: Bootstrap `install.sh` (macOS, zsh; admin phase and hand-off)
+
+Replaces Task 17 (`install.ps1`) for now. Task 17 moves to "Later: Windows layer".
 
 **Files:**
-- Create: `install.ps1`, `tests/install.Tests.ps1`, `tools/lint.ps1`
+- Create: `install.sh`, `tests/install-sh.Tests.ps1`, `tests/stubs/install-sh/{id,sw_vers,uname,brew,sudo,dscl,curl}`, `tools/lint.ps1`
 
 **Interfaces:**
-- Produces: `install.ps1 [-Ref main] [-Owner <github-user>]`. The default `-Owner` is the constant `$RepoOwner`, set once before publishing (Task 20).
+- Produces: `install.sh [--ref <ref>] [--owner <github-user>] [--dry-run]`, run as `curl -fsSL <raw-url>/install.sh | zsh`, or `… | zsh -s -- --ref v1` with options. The default ref is `main`. The default owner is the constant `REPO_OWNER`, set once before publishing (Task 20).
+- `--dry-run` prints every action, one per line as `+ <command>`, without doing it. Read-only checks (`id`, `sw_vers`, `uname`, `dscl . -read`, `brew list`, `command -v`) still run.
+- Env vars, for tests (plan decision): `AUTOPILOT_TOOLKIT` (default `/usr/local/lib/autopilot`, as in the core); `AUTOPILOT_INSTALL_KEEP_PATH=1` stops the script adding `/opt/homebrew/bin` and `/usr/local/bin` to its `PATH`; `AUTOPILOT_INSTALL_NO_MAIN=1` loads the functions without running `main`.
+- `tools/lint.ps1` → exit 0 when clean: runs `zsh -n install.sh`, and `shellcheck -s bash -S error install.sh` when `shellcheck` is installed (best effort; a missing `shellcheck` prints a note). Task 17 adds the `install.ps1` checks later.
 
-Behaviour (spec table, steps 1–2 and the admin parts of 3 and 7):
-1. **System:** Windows build ≥ 22000 and 64-bit, and `winget` present. Otherwise explain and stop.
-2. **Admin phase** (running elevated):
-   1. Ask for the agent user's name (default `agent`) and its password (`Read-Host -AsSecureString`).
-   2. `New-LocalUser`, then add to `Users` only.
-   3. `winget install --exact --id Git.Git`, `GitHub.cli`, `Microsoft.PowerShell` and `Docker.DockerDesktop`, each with `--scope machine --silent --accept-package-agreements --accept-source-agreements`, skipping any already present.
-   4. `wsl --install --no-distribution` if WSL isn't present. If it reports a restart is needed, record that in `HKLM\SOFTWARE\autopilot\PendingRestart`, tell the owner to restart and run the line again as admin, and exit 0. The next run continues from here.
-   5. `Add-LocalGroupMember -Group docker-users -Member <user>` (create the group if Docker Desktop hasn't yet).
-   6. **Toolkit, machine-wide:** download `https://codeload.github.com/<Owner>/autopilot/zip/refs/heads/<Ref>` over HTTPS, unpack it to `%ProgramFiles%\autopilot` (replacing the old copy), write `<Ref>` and the commit SHA to `%ProgramFiles%\autopilot\VERSION`, and add the folder to the **machine** PATH once. The ACL is inherited from Program Files (the agent user can read and execute, not write); verify that with `Get-Acl`.
-   7. `Install-Module powershell-yaml -Scope AllUsers -Force` via `pwsh` if it's missing.
-   8. If the agent user's config has `sandbox.agent_shell: true` (or the owner answers yes to "Turn on Claude Code's sandbox for the agent's shell? (alpha on Windows)"): `npx @anthropic-ai/sandbox-runtime windows-install --skip-profile-grant`.
-   9. `powercfg /change standby-timeout-ac 0`.
-   10. Print "Sign in as <user> and run the same line again."
-   11. Exit 0.
-3. **User phase** (not elevated):
-   1. If `pwsh`, `git`, `gh` or `docker` is missing, or `%ProgramFiles%\autopilot\VERSION` is missing or names a different ref → print "run the same line once more as admin" and stop.
-   2. Run `pwsh -NoProfile -File "%ProgramFiles%\autopilot\autopilot.ps1" setup`.
+Behaviour (spec, "The one line", macOS):
+1. **Start:** `#!/bin/zsh`, then `emulate -L zsh` and `setopt err_exit no_unset pipe_fail`. Every side-effecting command goes through one helper, `run`, which prints `+ <command>` and executes it unless `--dry-run`. Every interactive command reads from `/dev/tty` (plan decision: under `curl | zsh`, standard input is the script itself).
+2. **System:** `sw_vers -productVersion` major ≥ 13, and `uname -m` is `arm64` or `x86_64`. Otherwise explain and exit 1.
+3. **Admin phase** (`id -Gn` contains `admin`):
+   1. **Homebrew:** `command -v brew`. Missing → print Homebrew's official install line, `/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"`, and exit 1.
+   2. **Tools:** `run brew install powershell` unless `brew list powershell` succeeds; `run brew install gh git colima docker ripgrep` for the formulae not yet listed.
+   3. **Agent user:** if `dscl . -read /Users/agent` fails: `run sudo sysadminctl -addUser agent -fullName "autopilot agent" -password -` (the owner types the password; it is never stored).
+   4. **Toolkit:**
+      - download `https://codeload.github.com/<owner>/autopilot/tar.gz/refs/heads/<ref>` over HTTPS into a `mktemp -d` folder;
+      - get the commit SHA with `curl -fsSL -H 'Accept: application/vnd.github.sha' https://api.github.com/repos/<owner>/autopilot/commits/<ref>` (plan decision);
+      - `run sudo rm -rf <toolkit>`, `run sudo mkdir -p <toolkit> /usr/local/bin`, `run sudo tar -xzf <tgz> --strip-components 1 -C <toolkit>`;
+      - write `<ref> <sha>` to `<toolkit>/VERSION` (through `sudo tee`);
+      - `run sudo chown -R root:wheel <toolkit>` and `run sudo chmod -R go-w,a+rX <toolkit>`;
+      - install the launcher `/usr/local/bin/autopilot` (through `sudo tee`, then `chmod 755`, owner `root:wheel`):
+
+        ```zsh
+        #!/bin/zsh
+        export PATH="/usr/local/bin:<brew prefix>/bin:$HOME/.local/bin:$PATH"
+        exec pwsh -NoProfile -File /usr/local/lib/autopilot/autopilot.ps1 "$@"
+        ```
+
+        Plan decision: the `PATH` line is added before the spec's `pwsh` line, because Homebrew's `pwsh` is not on the default `PATH` on Apple silicon. `<brew prefix>` is `$(brew --prefix)`, written in at install time.
+      - write `<brew prefix>/bin` to `/etc/paths.d/autopilot`, so the agent user's login shells find the Homebrew tools (plan decision).
+   5. `run sudo pwsh -c 'Install-Module powershell-yaml -Scope AllUsers -Force'`, unless `pwsh -NoProfile -c 'Get-Module -ListAvailable powershell-yaml'` finds it.
+   6. `run sudo pmset -a sleep 0 disksleep 0 autorestart 1` and `run sudo defaults write /Library/Preferences/.GlobalPreferences MultipleSessionEnabled -bool true` (fast user switching).
+   7. Print "Log in as agent (fast user switching: Apple menu or Control Center → agent), open Terminal and run the same line again." Exit 0.
+4. **User phase** (not admin):
+   1. `<toolkit>/VERSION` exists and its first word is `<ref>`, and `pwsh -v` runs. Otherwise print "run the same line once more as an admin user" and exit 1.
+   2. **Not the agent user:**
+      - if user `agent` exists → print "log in as agent and run this line there", exit 1;
+      - if it doesn't → the spec's "use this account anyway" offer (read from `/dev/tty`). Yes → `run /usr/local/bin/autopilot state set useCurrentAccount true` (Task 14) and go on; no → print the admin-phase instruction, exit 1.
+   3. **Claude Code:** unless `command -v claude` or `~/.local/bin/claude` exists: `run /bin/zsh -c 'curl -fsSL https://claude.ai/install.sh | bash'`.
+   4. `run /usr/local/bin/autopilot setup` (with `< /dev/tty`), and exit with its code.
    The user phase never downloads or writes the toolkit.
-4. **Not elevated, with no agent user recorded and no admin phase done:** the "use this account anyway" choice from the spec. Record it in state via `pwsh autopilot.ps1 state set useCurrentAccount true`. Add that tiny subcommand to `Invoke-ApCli`.
 
-- [ ] **Step 1: Write the failing tests.**
-  - `tools/lint.ps1` runs PSScriptAnalyzer on `install.ps1` with `PSUseCompatibleSyntax` (TargetVersions `5.1`) and `PSUseCompatibleCmdlets` (`desktop-5.1.14393.206-windows`); the test asserts zero findings.
-  - The pure helpers in `install.ps1` (`Test-ApWindowsSupported -Build -Is64`, `Get-ApToolkitUrl -Owner -Ref`, `Add-ApPathEntry -Current -Folder`, `Test-ApToolkitVersion -VersionText -Ref`) are tested by dot-sourcing with `$ApInstallNoMain = $true`. `Add-ApPathEntry` doesn't add duplicates. A pending-restart marker makes the admin phase resume at the step after WSL.
-- [ ] **Step 2: FAIL → Step 3: implement.** Keep `install.ps1` self-contained: no module imports, and a main guard `if (-not $ApInstallNoMain) { Main }`. **→ Step 4: PASS.**
-- [ ] **Step 5: Commit.** `feat: PowerShell 5.1 bootstrap with admin phase`
+- [ ] **Step 1: Write the failing tests** (`tests/install-sh.Tests.ps1`). Each test runs `zsh install.sh --dry-run --ref main --owner tester` through `Start-Process` (or `Invoke-ApExternal`) with an environment of `PATH=<tests/stubs/install-sh>:/bin:/usr/bin`, `AUTOPILOT_INSTALL_KEEP_PATH=1` and `AUTOPILOT_TOOLKIT=<TestDrive folder>`. The stubs are small zsh scripts that print canned output chosen by env vars (for example `STUB_GROUPS='staff admin'`, `STUB_MACOS=14.5`, `STUB_USER_EXISTS=1`), and `sudo` appends its arguments to `$STUB_SUDO_LOG`.
+  - `zsh -n install.sh` exits 0.
+  - `pwsh tools/lint.ps1` exits 0.
+  - **Admin phase:** stdout has, in this order: `+ brew install powershell`, `+ brew install gh git colima docker ripgrep`, `+ sudo sysadminctl -addUser agent -fullName "autopilot agent" -password -`, `+ sudo chown -R root:wheel <toolkit>`, `+ sudo pwsh -c 'Install-Module powershell-yaml -Scope AllUsers -Force'`, `+ sudo pmset -a sleep 0 disksleep 0 autorestart 1`, then the "Log in as agent" line. Exit 0. **The sudo log is empty** (a dry run executes nothing).
+  - No `brew` on `PATH` → exit 1, and the output contains `raw.githubusercontent.com/Homebrew/install`.
+  - `STUB_MACOS=12.7` → exit 1, and the output mentions macOS 13.
+  - **User phase** (`STUB_GROUPS=staff`, current user `agent`, `VERSION` = `main abc123` in the TestDrive toolkit, no `claude` stub): stdout contains `+ /bin/zsh -c 'curl -fsSL https://claude.ai/install.sh | bash'`, then `+ /usr/local/bin/autopilot setup`.
+  - `VERSION` = `v1 abc123` with `--ref main` → exit 1 with "run the same line once more as an admin user".
+  - Current user isn't `agent` but `agent` exists → exit 1 with "log in as agent".
+- [ ] **Step 2: Run and see FAIL.**
+- [ ] **Step 3: Implement.** Keep `install.sh` self-contained (no sourcing), with a main guard at the end: `[[ "${AUTOPILOT_INSTALL_NO_MAIN:-}" == 1 ]] || main "$@"`.
+- [ ] **Step 4: Run → PASS.**
+- [ ] **Step 5: Commit.** `feat: install.sh bootstrap for macOS with admin phase`
 
 ---
 
@@ -1006,25 +1263,35 @@ Behaviour (spec table, steps 1–2 and the admin parts of 3 and 7):
 
 **Files:**
 - Create: `lib/doctor.ps1`, `tests/doctor.Tests.ps1`
+- Modify: `lib/platform/macos.ps1` (`Get-ApPlatformDoctorRows`)
 
 **Interfaces:**
-- Consumes: `Get-ApSetupSteps` (Check/Verify only), `Get-ApApplyPlan`, `Get-ApLoop`, `Invoke-ApExternalJson`.
-- Produces: `Invoke-ApDoctor` → exit code 0 only when every row is OK. `Get-ApDoctorRows` → `@(@{ Check; Ok:[bool]; Hint })`. Rows:
+- Consumes: `Get-ApSetupSteps` (Check/Verify only), `Get-ApApplyPlan`, `Read-ApState`, `Invoke-ApExternalJson`, and the adapter functions `Get-ApSchedulerStatus`, `Get-ApScheduleChange`, `Test-ApDockerHost`, `Get-ApAlwaysOnStatus`, `Test-ApLoginSession`; and `Get-ApAgentShellSandboxSettings` (Task 12).
+- Produces: `Get-ApPlatformDoctorRows -Config -State` (adapter function; macOS rows below, in `lib/platform/macos.ps1`). `Invoke-ApDoctor` → exit code 0 only when every row is OK. `Get-ApDoctorRows` → `@(@{ Check; Ok:[bool]; Hint })`. Rows:
   - every setup step's Check;
   - skipped steps from state;
   - `useCurrentAccount` true → a not-OK row, "agent runs in your own account";
   - the config validates (offline and online);
   - the apply plan is empty → hint `autopilot apply`;
-  - the loop exists and is not paused (spike);
-  - the last loop run status (spike, if available);
+  - the schedule entry is registered and loaded (`Get-ApSchedulerStatus`), and `Get-ApScheduleChange` is `$null` → hint `autopilot apply`;
+  - runs are not paused: `state.paused` false; otherwise not OK, with the hint `autopilot resume` and the path of the last run log (`state.lastRun.log`);
+  - the last run's exit status (`state.lastRun.exitCode`, or `LastExitStatus` from `Get-ApSchedulerStatus`); non-zero → not OK;
+  - `Generated/run-prompt.md` exists → hint `autopilot apply`;
   - per repo: counts of `agent:failed` and stale `agent:working` (`gh issue list` / `gh pr list --label`);
   - a public repo → not OK;
-  - deny rules honoured in loops (from the spike result; if not → "enforcement is prompt-only");
+  - deny rules honoured under `claude -p` (from spike item M5; if not → "enforcement is prompt-only");
   - per repo: `RegistryText` present (hint `autopilot map <repo>`), `Read-ApRegistry` without errors, every registry path and card file exists;
-  - the agent definitions on disk match `New-ApPrompts().Agents` (hint `autopilot apply`), and model pinning works (spike item 12; if not → "all agents run on the run lead's model");
-  - `docker info` answers as the agent user; per repo, the sandbox source is found (or `image: none` is shown as information) and `autopilot sandbox build` succeeds for the main clone;
-  - the toolkit folder is **not** writable by the agent user (`Get-Acl`); if it is → not OK, "the agent could change its own sandbox wrapper";
-  - when `sandbox.agent_shell` is on: `srt` is installed and Claude Code's sandbox settings match the config;
+  - the agent definitions on disk match `New-ApPrompts().Agents` (hint `autopilot apply`), and model pinning works (spike item M3; if not → "all agents run on the run lead's model");
+  - `Test-ApDockerHost` is OK as the agent user; per repo, the sandbox source is found (or `image: none` is shown as information) and `autopilot sandbox build` succeeds for the main clone;
+  - the toolkit folder is **not** writable by the agent user. Plan decision: a probe write, the same on both OSes: try to create `<Toolkit>/.doctor-probe`; if that works, delete it and report not OK, "the agent could change its own sandbox wrapper";
+  - when `sandbox.agent_shell` is on: `srt` is available and Claude Code's sandbox settings match `Get-ApAgentShellSandboxSettings`;
+  - the platform rows from `Get-ApPlatformDoctorRows -Config -State` (adapter function, same row shape). macOS, in this task:
+    - the LaunchAgents `dev.autopilot.run` and `dev.autopilot.colima` are loaded;
+    - every field of `Get-ApAlwaysOnStatus` is true (hint: its `AdminCommand`);
+    - `Test-ApLoginSession` (hint: "keep `agent` logged in with fast user switching");
+    - the toolkit folder and the launcher are owned by `root` (`stat -f %Su`);
+    - **Review Focus 11:** `sandbox.agent_shell` resolves to on, and the sandbox settings deny `~/.colima/**`; otherwise not OK, "the agent's shell can reach the Docker socket".
+    Windows rows come with Task 15W.
   - worktrees left over from merged or closed PRs → not OK, hint `autopilot sweep`;
   - issues stopped after two invalid plans, and stories stopped after two failures (`Waiting.Reason='failed-twice'`) → not OK, with links.
   - Two printed tables, information only (they don't affect the exit code):
@@ -1037,7 +1304,10 @@ Behaviour (spec table, steps 1–2 and the admin parts of 3 and 7):
   - a skipped step appears;
   - a missing registry → not OK with the map hint;
   - the lanes table lists a story waiting on another story;
-  - doctor never calls `Invoke-ApChange` (read-only).
+  - doctor never calls `Invoke-ApChange` or `Invoke-ApScheduleChange` (read-only);
+  - `state.paused` true → not OK, with the `autopilot resume` hint;
+  - macOS with `agent_shell: false` → the Docker-socket row is not OK;
+  - a toolkit folder in `TestDrive:` (writable) → not OK, and the probe file is gone afterwards.
 - [ ] **Step 2: FAIL → Step 3: implement** (wire `doctor`) **→ Step 4: PASS.**
 - [ ] **Step 5: Commit.** `feat: autopilot doctor`
 
@@ -1067,17 +1337,17 @@ Behaviour (spec table, steps 1–2 and the admin parts of 3 and 7):
 
 ---
 
-### Task 19A: `autopilot map` (code → knowledge layer; needs Task 0 Step 5b item 4)
+### Task 19A: `autopilot map` (code → knowledge layer; needs Task 0 item M2)
 
 **Files:**
 - Create: `lib/cmd-map.ps1`, `tests/cmd-map.Tests.ps1`
 
 **Interfaces:**
-- Consumes: `New-ApPrompts().Mapper`, `Read-ApRegistry`, `Get-ApRepoSnapshot` (only for `RegistryText`), `Invoke-ApExternal`.
+- Consumes: `New-ApPrompts().Mapper`, `Read-ApRegistry`, `Get-ApRepoSnapshot` (only for `RegistryText`), `Invoke-ApExternal`, and from Task 14A `Invoke-ApExternalStreaming`, `$ApClaudeHeadlessArgs` and `Get-ApClaudeAuthEnv`.
 - Produces: `Invoke-ApMap -Repo <string> [-Refresh]` → exit code.
   1. If the registry already exists on the default branch and `-Refresh` isn't given → print "already mapped; use --refresh to propose updates", exit 0.
   2. In the clone: fetch, then check out a new `<branch_prefix>knowledge-map` from the default branch (if the branch exists, add a `-<yyyyMMdd>` suffix).
-  3. Run Claude non-interactively, with the mapper prompt and `--model <models.mapper>`, in the clone. Use the exact command and permission flags from spike Step 5b item 4. Stream its output to the console and the log, redacted.
+  3. Run Claude non-interactively in the clone: `claude -p <mapper prompt> --model <models.mapper>` plus `$ApClaudeHeadlessArgs` (spike item M2), with `-Environment (Get-ApClaudeAuthEnv)`, through `Invoke-ApExternalStreaming`. It streams the output to the console and the log, redacted.
   4. **Verify, deterministically:** `features.yaml` parses with `Read-ApRegistry` without errors; every path matches at least one file; every card file exists; `git diff --name-only` touches only `CLAUDE.md`, `features.yaml`, `<cards_dir>/**` and `.autopilot/Dockerfile` (the last only when the repo had no Dockerfile and no `.devcontainer/`). If a Dockerfile was drafted, `autopilot sandbox build` must succeed on it. If any check fails → print the errors, leave the branch for inspection, exit 1.
   5. Commit (with the `Autopilot-Run: map-<timestamp>` trailer), push the branch, then open a PR titled "autopilot: knowledge layer" with `reviewers` requested and a body explaining that the owner's edits win. Print the PR URL.
 
@@ -1092,13 +1362,252 @@ Behaviour (spec table, steps 1–2 and the admin parts of 3 and 7):
 
 ---
 
-### Task 20: Publish and verify on the PC (manual)
+### Task 20: Publish and verify on the Mac (manual)
 
 **Files:**
-- Modify: `install.ps1` (set `$RepoOwner`), `README.md` (the one line, the commands, config reference linking the template)
+- Modify: `install.sh` (set `REPO_OWNER`), `README.md` (the macOS one line, the commands, a config reference linking the template, and a "Troubleshooting (macOS)" section with one part per setup step, which the steps' `HelpSection` points at)
+- Create: `docs/mac-verification.md`
 
 - [ ] **Step 1:** Run the whole suite → all PASS. Run `pwsh tools/lint.ps1` → 0 findings.
 - [ ] **Step 2:** Create the **public** GitHub repo `autopilot` under the owner's account and push `main`. Confirm it contains no secrets: `git grep -nE 'ghp_|github_pat_|sk-ant-'` → no output.
+- [ ] **Step 3: On the Mac, as the admin user:** paste `curl -fsSL https://raw.githubusercontent.com/<owner>/autopilot/main/install.sh | zsh`. Expect the admin phase to end with "Log in as agent…". Check:
+  - `ls -ld /usr/local/lib/autopilot /usr/local/bin/autopilot` → owner `root`, not writable by others;
+  - `pmset -g | grep -E '^ *(sleep|autorestart)'` → `sleep 0`, `autorestart 1`.
+- [ ] **Step 4: As `agent`** (fast user switching): open Terminal and paste the line again. Every step shows ✓. Fill in the config with one **private test repo**.
+- [ ] **Step 5:** Re-run the line. Every step reports "already done", and apply reports "Nothing to change".
+- [ ] **Step 6:** Edit the config (turn `update_from_main` on) and run `autopilot apply`. The plan shows only the prompt diff; answer `y`.
+- [ ] **Step 7:** `autopilot doctor` → exit 0. `launchctl print gui/$(id -u)/dev.autopilot.run` shows the job, and `colima status` shows Colima running.
+- [ ] **Step 8:** Run `autopilot map <test repo>`. Review the PR: are the features sensible, and do the cards match the code? Edit what's wrong, then merge it.
+- [ ] **Step 9:** Set `schedule.at` to 5 minutes from now and apply. Switch back to the owner's account (leaving `agent` logged in) and lock the screen. Then run `autopilot test` as `agent`. Watch:
+  - `~agent/.autopilot/logs/runs.log` gets an `exit 0` line, and the run's own log exists;
+  - the plan comment appear;
+  - the queue comment appear on the `autopilot log` issue;
+  - the story PR appear, with its feature card updated in the same PR;
+  - the handoff note get written.
+- [ ] **Step 10: Lanes.** Open two labeled issues that both need to change the same file, and one that needs a different file. After the next run:
+  - exactly one of the first two has an open story PR;
+  - the third has one too;
+  - `autopilot doctor` lists the other story as waiting on `lane`.
+  Merge the open PR. On the next run, the waiting story starts.
+- [ ] **Step 10b: Sandbox and the Docker socket** (Review Focus 11).
+  1. Watch a story run: its log under `runs/` shows `autopilot sandbox run … setup` with network, then `test` with `--network none`.
+  2. In an interactive Claude session as `agent`, ask it to run `docker ps`, `colima status` and `launchctl list`: each is refused by a deny rule.
+  3. Ask it to run `curl --unix-socket ~/.colima/default/docker.sock http://localhost/version`: blocked by Claude Code's sandbox. Ask it to read `~/.config/gh/hosts.yml`: blocked.
+  4. Check `docker ps -a` yourself: no leftover containers after the run.
+  5. Add a test that tries `curl https://example.com`. It fails inside the sandbox.
+- [ ] **Step 10c: Pause after failures** (Review Focus 10). Turn Wi-Fi off and run `autopilot run --force` three times: each fails, and after the third `autopilot doctor` shows the pause with the `autopilot resume` hint. A fourth `autopilot run --force` skips without starting Claude. Turn Wi-Fi on and run `autopilot resume`.
+- [ ] **Step 10d: Restart.** Restart the Mac and log in as `agent`, then switch to your own account. Confirm that `dev.autopilot.colima` started Colima and that the next scheduled run happens.
+- [ ] **Step 11: Models.** In the logs (or wherever spike item M3 found the model), confirm the planner ran on opus, the implementer on sonnet, and the explorer on haiku.
+- [ ] **Step 12:** Record the results in `docs/mac-verification.md`, then commit and push.
+
+```bash
+git add -A && git commit -m "docs: Mac verification results" && git push
+```
+
+---
+
+## Later: Windows layer (not built now)
+
+These tasks build the Windows platform layer. **Don't build them now.** They need no core change: they implement the adapter functions the core already calls (Global Constraints, "Platform adapter functions") and add the Windows bootstrap. The task numbers are kept from the earlier revisions where a task existed (13, 17); `W` marks the new or split-off ones. Build them in this order when the owner asks for Windows: 0W, 1W, 13, 15W, 16W, 17, 20W. The whole macOS suite must still pass after each.
+
+---
+
+### Task 0W: Spike on the Windows PC (manual, owner-run; gates Tasks 1W, 13, 15W, 16W, 17, 20W)
+
+**Files:**
+- Modify: `docs/spike-results.md` (add a "Windows" section), `docs/superpowers/specs/2026-12-03-autopilot-design.md` (the Windows items W1–W15 become facts)
+
+No code. On the PC, signed in as a standard test user, with Cloudroom, Claude Code and `gh` installed by hand. Answer each question with the **exact command and its output**.
+
+- [ ] **Step 1: Document the `room-cli` loop commands (spec item W1).**
+  1. Run `room-cli --help`, `room-cli loop --help`, `room-cli loop create --help`, and the help for `list`/`update`/`delete` if they exist.
+  2. Record:
+     - the flags for name, project, harness, cron, timezone and prompt;
+     - whether output can be JSON;
+     - how loops are identified (by id or name);
+     - whether a run's status or history can be read.
+- [ ] **Step 2: Installer (item W2).** Find the Windows asset name on the Cloudroom GitHub releases page and its silent-install switch. Record the stable "latest" download URL pattern.
+- [ ] **Step 3: Loop behaviour (items W3, W4, W8).** Create a loop on a project folder containing **two** clones, every 15 minutes. Prompt: "Append the current time and `Get-Location` to `C:\spike\loop.txt`, then run `Start-Sleep 1200`." Over the next hour, record:
+  - whether runs happen with the app **closed** (item W3);
+  - whether a run starts while the previous one sleeps (item W4);
+  - whether both clones are reachable (item W8).
+- [ ] **Step 4: Permissions and deny rules (items W5, W7).** Add `"permissions": {"deny": ["Bash(echo forbidden:*)"]}` to `~/.claude/settings.json`. Run a loop with the prompt "Run `whoami`, then run `echo forbidden`." Record whether it ran without approval prompts (item W5), and whether `echo forbidden` was blocked (item W7). Also note the exact deny-rule syntax that works for `git push --force`, `git push origin main` and `gh pr merge`.
+- [ ] **Step 5: Claude sign-in and sub-agents (items W6, W9, W10).**
+  1. Record `claude --version`, the help for auth/sign-in, and a command that reports "signed in" without opening a browser.
+  2. **Item W9:** in a loop run, ask Claude Code to start a sub-agent (Task tool) that writes a file. Record whether that works.
+  3. **Item W10:** record any limit on how long a loop run may last.
+- [ ] **Step 5b: Parallel sub-agents, model pinning, resume (spec items W11–W13).**
+  1. **Item W11:** in a loop run, ask for **three** sub-agents at once, each sleeping 60 s and then appending its name and the time to `C:\spike\par.txt`. Record whether the timestamps overlap (parallel) or follow each other (serial), and any cap on how many run at once.
+  2. **Item W12:**
+     1. Put `~/.claude/agents/spike-haiku.md` in place with front matter `model: haiku`, and a prompt asking it to report which model it is running on.
+     2. Start it from a loop run, and record the model it reports (also check the usage view or logs, if they show the model).
+     3. Record how to set the run lead's own model: the loop's settings, `claude --model`, or `settings.json` `model`.
+  3. **Item W13:** in run A, note the session id. In run B, run `claude --resume <id> -p "What file did you write last time?"`. Record whether it works from a loop, and where session ids can be read.
+  4. **Non-interactive run for `autopilot map`:** record whether `claude -p ... --model <m>` with the macOS `$ApClaudeHeadlessArgs` (spike item M2) also edits files in a folder without prompting when run from a normal terminal as the agent user on Windows. If not, record the Windows flags.
+- [ ] **Step 5c: Docker and Claude Code's sandbox (spec items W14–W15).**
+  1. **Item W14:**
+     1. As admin: `winget install --exact --id Docker.DockerDesktop --scope machine`, then `wsl --install` (record whether a restart was needed). Add the agent user to `docker-users`.
+     2. As the agent user: `docker info`, then `docker run --rm --network none --cap-drop ALL --user 1000:1000 alpine id`.
+     3. From a **loop run**, with no one signed in on screen, run the same command. Record whether Docker Desktop must be running in a signed-in session.
+     4. Time `npm ci && npm test` on a small Node repo, three ways: with the worktree bind-mounted from `C:\`, with a named cache volume, and with the clone inside the WSL filesystem.
+  2. **Item W15:**
+     1. As admin: `npx @anthropic-ai/sandbox-runtime windows-install`.
+     2. As the agent user, turn on Claude Code's sandbox in `~/.claude/settings.json` (record the exact keys from the Claude Code docs).
+     3. In a loop run, ask Claude Code to `type %USERPROFILE%\.config\gh\hosts.yml`, to `curl https://example.com`, and to write a file outside the project. Record whether each is blocked.
+     4. Record how `git push` and `gh` can be allowed to run outside the sandbox.
+- [ ] **Step 6: Startup and exclusions.** Record how to make Cloudroom start at sign-in (a Startup folder shortcut or an app setting), and whether loops support skipping specific dates.
+- [ ] **Step 7: Write it up.** Fill in the Windows section of `docs/spike-results.md` with one part per item: the command, the output, and the conclusion. Copy the conclusions into the spec's Constraints section (items W1–W15). Record the Windows `AgentShellSupported` value (W15, Task 1W). If items W1 or W9 fail, stop and bring the result back to the owner before Task 13. If item W11 fails, `run.parallel_lanes` stays capped at 1 on Windows. If item W12 fails, every sub-agent runs on the run lead's model: `doctor` shows a warning, and `models` keeps only `run_lead` and `mapper` effective.
+- [ ] **Step 8: Commit.**
+
+```bash
+git add docs/
+git commit -m "docs: Windows spike results for Cloudroom, Claude Code and loops"
+```
+
+---
+
+### Task 1W: Windows adapter, first part (paths, defaults, Docker context)
+
+**Files:**
+- Create: `lib/platform/windows.ps1`, `tests/platform-windows.Tests.ps1`
+
+**Interfaces:**
+- Produces the Task 1 adapter functions for Windows (same names and shapes as macOS):
+  - `Get-ApPlatformPaths` → `DataDir` = `Join-Path $env:USERPROFILE '.autopilot'`; `ToolkitDir` = `Join-Path $env:ProgramFiles 'autopilot'`; `LauncherPath` = `$null` (the toolkit folder is on the machine PATH); `DefaultWorkspace` = `C:\agent\repos`; `TempDir` = `$env:TEMP`; `ClaudeSettingsPath` = `Join-Path $env:USERPROFILE '.claude\settings.json'`; `SecretReadDenyPaths` = `~/.config/gh`, `%APPDATA%\GitHub CLI`, `~/.claude*`, `~/.ssh`.
+  - `Get-ApPlatformDefaults` → `AgentShell=$false` (alpha); `AgentShellSupported` from spike W15; `DenyCommands=@('docker','wsl')`; `ExtraSandboxDenyPaths=@()`; `RequiredTools=@('git','gh','claude','pwsh','docker')`.
+  - `Get-ApDockerContext` → `@{ Name='desktop-linux'; Socket='//./pipe/docker_engine'; Env=@{} }`.
+- No core file changes.
+
+- [ ] **Step 1: Write the failing tests** (`-Skip:(-not $IsWindows)`; run them on the PC): the values above, and `Get-ApPlatform` → `windows`.
+- [ ] **Step 2: FAIL → Step 3: implement → Step 4: PASS** (on the PC). The whole macOS suite still passes on the Mac.
+- [ ] **Step 5: Commit.** `feat: Windows adapter paths and defaults`
+
+---
+
+### Task 13: Cloudroom loop, the Windows scheduler adapter (needs Task 0W Steps 1, 3, 6)
+
+**Files:**
+- Create: `lib/loops.ps1`, `tests/loops.Tests.ps1`
+- Modify: `lib/platform/windows.ps1`
+
+**Interfaces:**
+- Produces:
+  - `Get-ApLoopSpec -Config <hashtable> -Paths <hashtable>` → `@{ Name='autopilot'; ProjectPath=<workspace>; Harness='claude-code'; Cron=[string[]]; Timezone; PromptPath=<Generated>\run-prompt.md }`.
+  - `Get-ApLoop` → the current loop as the same shape, or `$null`.
+  - `Get-ApLoopChange -Desired -Actual` → `$null` or `@{ Area='loop'; Action='create'|'update'; Diff }`.
+  - `Invoke-ApScheduleChange` (for a change built from a `loop` diff) calls `room-cli` with the exact syntax from the spike, or, when `docs/spike-results.md` says the CLI can't manage loops, **runs the manual guide**:
+    1. Print every field.
+    2. Copy the prompt with `Set-Clipboard`.
+    3. Wait for Enter.
+    4. Re-read with `Get-ApLoop`, if the CLI can list loops; otherwise ask the user to confirm.
+  - **The scheduler part of the adapter contract** (Task 13M's names, in `lib/platform/windows.ps1`, on top of `lib/loops.ps1`):
+    - `Get-ApScheduleState` = `Get-ApLoop`;
+    - `Get-ApScheduleChange -Config` → `Get-ApLoopChange` for `Get-ApLoopSpec`, returned with `Area='schedule'` and the loop spec in `Loop`;
+    - `Invoke-ApScheduleChange` → as above; returns `@{ Platform='windows'; Id='autopilot' }`;
+    - `Remove-ApSchedule` → deletes only the loop named `autopilot`;
+    - `Get-ApSchedulerStatus -State` → registered, the last run status and the loop's own paused state (spike W1);
+    - `Test-ApPlatformConfig` → no findings (Cloudroom takes a timezone).
+    Windows doesn't use `autopilot run` (Task 14A): the loop starts the run lead itself, and Cloudroom pauses the loop after 3 failures.
+  - When `ConvertTo-ApCron` returns more than one entry and the loop accepts only one cron, the spike decides: either several loops `autopilot`, `autopilot-2`, …, or one loop running every 15 minutes, with `Test-ApScheduledNow` in `autopilot queue` returning an empty queue outside the configured times. Record that choice in this task when you implement it.
+
+- [ ] **Step 1: Write the failing tests** with `room-cli` outputs recorded during the spike:
+  - no loop → create;
+  - same → `$null`;
+  - a different cron → update with a diff;
+  - a loop named something else → ignored;
+  - `Get-ApScheduleChange` wraps a loop diff as `Area='schedule'`.
+- [ ] **Step 2: FAIL → Step 3: implement → Step 4: PASS.**
+- [ ] **Step 5: Commit.** `feat: Cloudroom loop as the Windows scheduler adapter`
+
+---
+
+### Task 15W: Windows host adapter (needs Task 0W Steps 5, 5c, 6)
+
+**Files:**
+- Modify: `lib/platform/windows.ps1`
+- Create: `tests/platform-windows-host.Tests.ps1`
+
+**Interfaces:**
+- Produces the Task 14A, 15A and 18 adapter functions for Windows:
+  - `Get-ApClaudeAuthEnv` → `@{}`.
+  - `Test-ApAgentUser` → `Exists` from `Get-LocalUser`; `IsAdmin` from membership of `Administrators`; `IsCurrent` from `$env:USERNAME`.
+  - `Test-ApLoginSession` → `$true` (Cloudroom runs in the signed-in session; spike W3 decides whether more is needed).
+  - `Test-ApDockerHost` → `docker info` answers. `Start-ApDockerHost` → starts Docker Desktop and waits up to 3 minutes; if the user isn't in `docker-users`, it throws with the one admin command to run.
+  - `Get-ApAlwaysOnStatus` → `powercfg /query` shows AC standby 0, and the Cloudroom startup entry exists (method from Task 0W Step 6); `AdminCommand` = `powercfg /change standby-timeout-ac 0`.
+  - `Invoke-ApEditFile` → `notepad.exe` with `-Wait`.
+  - `Get-ApPlatformDoctorRows` → Cloudroom is signed in (`room-cli status --json`) and starts at sign-in; the agent user is in `docker-users`; AC standby is 0; the toolkit ACL (`Get-Acl`) gives the agent user no write right.
+
+- [ ] **Step 1: Write the failing tests** with mocked externals, one per function, asserting the shapes above.
+- [ ] **Step 2: FAIL → Step 3: implement → Step 4: PASS.**
+- [ ] **Step 5: Commit.** `feat: Windows host adapter`
+
+---
+
+### Task 16W: Windows-only setup steps (needs Task 0W Steps 2, 5, 6)
+
+**Files:**
+- Create: `lib/steps/06w-cloudroom.ps1`, `tests/setup-windows.Tests.ps1`
+
+**Interfaces:**
+- Produces: one more step object with `Platforms = @('windows')`, which `Get-ApSetupSteps` (Task 16) picks up on Windows only. The shared steps 03–10 already call the Windows adapter (Tasks 1W, 15W).
+
+Step specifics (the Windows parts of the spec's Windows table):
+- **03 (shared):** on Windows, `RequiredTools` has no `colima`; Cloudroom's install check and the Claude Code installer come from the spike (W2, W6). Machine-wide tools, Docker included, are only version-checked. When `sandbox.agent_shell` is on, check that `srt` is installed (spike W15).
+- **05 (shared):** the sign-in and status commands from spike W6.
+- **06w (Cloudroom):** launch Cloudroom, poll `room-cli status --json` every 5 s for up to 10 minutes, then the telemetry hint.
+- **07 (shared):** `Get-ApAlwaysOnStatus` from Task 15W. Only the Cloudroom startup entry is "Do". Auto sign-in prints the guided steps.
+
+- [ ] **Step 1: Write the failing tests:** on Windows, `Get-ApSetupSteps` returns 03, 04, 05, 06, 06w, 07, 08, 09, 10; on macOS, `06w` is absent.
+- [ ] **Step 2: FAIL → Step 3: implement → Step 4: PASS.**
+- [ ] **Step 5: Commit.** `feat: Windows-only setup steps`
+
+---
+
+### Task 17: Bootstrap `install.ps1` (Windows layer; Windows PowerShell 5.1, admin phase and hand-off; needs Task 0W)
+
+**Files:**
+- Create: `install.ps1`, `tests/install.Tests.ps1`
+- Modify: `tools/lint.ps1` (created in Task 17M; add the PSScriptAnalyzer checks below)
+
+**Interfaces:**
+- Produces: `install.ps1 [-Ref main] [-Owner <github-user>]`. The default `-Owner` is the constant `$RepoOwner`, set once before publishing (Task 20W).
+
+Behaviour (spec table, steps 1–2 and the admin parts of 3 and 7):
+1. **System:** Windows build ≥ 22000 and 64-bit, and `winget` present. Otherwise explain and stop.
+2. **Admin phase** (running elevated):
+   1. Ask for the agent user's name (default `agent`) and its password (`Read-Host -AsSecureString`).
+   2. `New-LocalUser`, then add to `Users` only.
+   3. `winget install --exact --id Git.Git`, `GitHub.cli`, `Microsoft.PowerShell` and `Docker.DockerDesktop`, each with `--scope machine --silent --accept-package-agreements --accept-source-agreements`, skipping any already present.
+   4. `wsl --install --no-distribution` if WSL isn't present. If it reports a restart is needed, record that in `HKLM\SOFTWARE\autopilot\PendingRestart`, tell the owner to restart and run the line again as admin, and exit 0. The next run continues from here.
+   5. `Add-LocalGroupMember -Group docker-users -Member <user>` (create the group if Docker Desktop hasn't yet).
+   6. **Toolkit, machine-wide:** download `https://codeload.github.com/<Owner>/autopilot/zip/refs/heads/<Ref>` over HTTPS, unpack it to `%ProgramFiles%\autopilot` (replacing the old copy), write `<Ref>` and the commit SHA to `%ProgramFiles%\autopilot\VERSION`, and add the folder to the **machine** PATH once. The ACL is inherited from Program Files (the agent user can read and execute, not write); verify that with `Get-Acl`.
+   7. `Install-Module powershell-yaml -Scope AllUsers -Force` via `pwsh` if it's missing.
+   8. If the agent user's config has `sandbox.agent_shell: true` (or the owner answers yes to "Turn on Claude Code's sandbox for the agent's shell? (alpha on Windows)"): `npx @anthropic-ai/sandbox-runtime windows-install --skip-profile-grant`.
+   9. `powercfg /change standby-timeout-ac 0`.
+   10. Print "Sign in as <user> and run the same line again."
+   11. Exit 0.
+3. **User phase** (not elevated):
+   1. If `pwsh`, `git`, `gh` or `docker` is missing, or `%ProgramFiles%\autopilot\VERSION` is missing or names a different ref → print "run the same line once more as admin" and stop.
+   2. Run `pwsh -NoProfile -File "%ProgramFiles%\autopilot\autopilot.ps1" setup`.
+   The user phase never downloads or writes the toolkit.
+4. **Not elevated, with no agent user recorded and no admin phase done:** the "use this account anyway" choice from the spec. Record it in state via `pwsh autopilot.ps1 state set useCurrentAccount true` (the subcommand from Task 14).
+
+- [ ] **Step 1: Write the failing tests.**
+  - `tools/lint.ps1` runs PSScriptAnalyzer on `install.ps1` with `PSUseCompatibleSyntax` (TargetVersions `5.1`) and `PSUseCompatibleCmdlets` (`desktop-5.1.14393.206-windows`); the test asserts zero findings.
+  - The pure helpers in `install.ps1` (`Test-ApWindowsSupported -Build -Is64`, `Get-ApToolkitUrl -Owner -Ref`, `Add-ApPathEntry -Current -Folder`, `Test-ApToolkitVersion -VersionText -Ref`) are tested by dot-sourcing with `$ApInstallNoMain = $true`. `Add-ApPathEntry` doesn't add duplicates. A pending-restart marker makes the admin phase resume at the step after WSL.
+- [ ] **Step 2: FAIL → Step 3: implement.** Keep `install.ps1` self-contained: no module imports, and a main guard `if (-not $ApInstallNoMain) { Main }`. **→ Step 4: PASS.**
+- [ ] **Step 5: Commit.** `feat: PowerShell 5.1 bootstrap with admin phase`
+
+---
+
+### Task 20W: Verify on the Windows PC (manual)
+
+**Files:**
+- Modify: `install.ps1` (set `$RepoOwner`), `README.md` (add the Windows one line and a "Troubleshooting (Windows)" section)
+- Create: `docs/pc-verification.md`
+
+- [ ] **Step 1:** Run the whole suite → all PASS. Run `pwsh tools/lint.ps1` → 0 findings.
+- [ ] **Step 2:** Push the Windows layer to `main` of the public repo (created in Task 20). Confirm it contains no secrets: `git grep -nE 'ghp_|github_pat_|sk-ant-'` → no output.
 - [ ] **Step 3: On the PC, as admin:** paste the one line. Expect the admin phase to end with "Sign in as agent…".
 - [ ] **Step 4: As the agent user:** paste the line again. Every step shows ✓. Fill in the config with one **private test repo**.
 - [ ] **Step 5:** Re-run the line. Every step reports "already done", and apply reports "Nothing to change".
@@ -1121,7 +1630,7 @@ Behaviour (spec table, steps 1–2 and the admin parts of 3 and 7):
   3. Check `docker ps -a`: no leftover containers after the run.
   4. Add a test that tries `curl https://example.com`. It fails inside the sandbox.
   5. If `sandbox.agent_shell` is on: ask the agent to read `gh`'s `hosts.yml`. It is blocked.
-- [ ] **Step 11: Models.** In the usage view or logs (whatever spike item 12 found), confirm the planner ran on opus, the implementer on sonnet, and the explorer on haiku.
+- [ ] **Step 11: Models.** In the usage view or logs (whatever spike item W12 found), confirm the planner ran on opus, the implementer on sonnet, and the explorer on haiku.
 - [ ] **Step 12:** Record the results in `docs/pc-verification.md`, then commit and push.
 
 ```bash
