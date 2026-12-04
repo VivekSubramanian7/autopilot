@@ -58,15 +58,23 @@ function ConvertTo-GhCheck($Item) {
 
 function Get-GhPullRequest {
   param([string]$Repo, [int]$Number)
-  $fields = 'number,title,body,author,baseRefName,headRefName,isDraft,isCrossRepository,labels,createdAt,updatedAt,statusCheckRollup,commits,comments,reviews,files,closingIssuesReferences'
+  $fields = 'number,title,body,author,baseRefName,headRefName,isDraft,isCrossRepository,headRepositoryOwner,labels,createdAt,updatedAt,statusCheckRollup,commits,comments,reviews,files,closingIssuesReferences'
   $pr = Invoke-GhJson -Arguments @('pr', 'view', "$Number", '--repo', $Repo, '--json', $fields)
   $author = Get-GhLogin $pr.author
   $inline = Invoke-GhJson -Arguments @('api', '--paginate', '--slurp', "repos/$Repo/pulls/$Number/comments")
-  # The compare head for a fork is owner:branch; the fork owner is taken to be the PR author.
-  $head = if ($pr.isCrossRepository) { "${author}:$($pr.headRefName)" } else { [string]$pr.headRefName }
+  # Same-repo PRs use the strict call (any failure throws). A fork's compare may 404 (deleted fork), which is a lasting
+  # state, so it gives BehindBy 0; a fork with no head owner skips the compare.
   $behind = 0
-  $cmp = Invoke-GhJsonOr404 -Arguments @('api', "repos/$Repo/compare/$($pr.baseRefName)...$head")
-  if ($cmp.Found -and $cmp.Value) { $behind = [int]$cmp.Value.behind_by }
+  if (-not $pr.isCrossRepository) {
+    $cmp = Invoke-GhJson -Arguments @('api', "repos/$Repo/compare/$($pr.baseRefName)...$($pr.headRefName)")
+    if ($cmp) { $behind = [int]$cmp.behind_by }
+  } else {
+    $owner = Get-GhLogin $pr.headRepositoryOwner
+    if ($owner) {
+      $cmp = Invoke-GhJsonOr404 -Arguments @('api', "repos/$Repo/compare/$($pr.baseRefName)...${owner}:$($pr.headRefName)")
+      if ($cmp.Found -and $cmp.Value) { $behind = [int]$cmp.Value.behind_by }
+    }
+  }
 
   $comments = [System.Collections.Generic.List[object]]::new()
   foreach ($c in @($pr.comments)) { $comments.Add((ConvertTo-GhComment (Get-GhLogin $c.author) $c.body $c.createdAt 'comment')) }
@@ -154,6 +162,7 @@ function Get-ApRepoSnapshot {
   }
   $repoFiles = [string[]]@(@($tree.tree) | Where-Object { $_.type -eq 'blob' } | ForEach-Object { $_.path })
 
+  # Covers only issues still carrying the queue label (issues_to_prs.label): the list above is the only source of planned issues.
   $storyPrs = @($issues | Where-Object { $_.Labels -contains 'agent:planned' } | ForEach-Object { Get-GhStoryPr -Repo $Repo -Issue $_.Number })
 
   $sinceText = $Since.ToUniversalTime().ToString("yyyy-MM-dd'T'HH:mm:ss'Z'")

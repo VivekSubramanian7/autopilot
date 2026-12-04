@@ -138,9 +138,30 @@ Describe 'Get-ApRepoSnapshot' {
     It 'uses owner:branch in the compare call for cross-repository PRs' {
       $fork = Fixture 'pr-7.json'
       $fork.isCrossRepository = $true
+      $fork | Add-Member -NotePropertyName headRepositoryOwner -NotePropertyValue ([pscustomobject]@{ login = 'forkorg' }) -Force
       Use-GhRoutes @(@{ Match = 'pr view 7 *'; Value = $fork })
       $null = Get-Snap
-      Should -Invoke Invoke-ApExternalJson -ModuleName Autopilot -ParameterFilter { ($Arguments -join ' ') -eq 'api repos/o/r/compare/main...octo:agent/issue-12-s1' }
+      Should -Invoke Invoke-ApExternalJson -ModuleName Autopilot -ParameterFilter { ($Arguments -join ' ') -eq 'api repos/o/r/compare/main...forkorg:agent/issue-12-s1' }
+    }
+  }
+
+  Context 'compare edge cases' {
+    It 'throws on a same-repo compare 404' {
+      Use-GhRoutes @(@{ Match = 'api repos/o/r/compare/*'; Throw = 'gh: Not Found (HTTP 404)' })
+      { Get-Snap } | Should -Throw -ErrorId 'ApExternalError'
+    }
+    It 'gives BehindBy 0 for a fork whose compare 404s' {
+      $fork = Fixture 'pr-7.json'; $fork.isCrossRepository = $true
+      $fork | Add-Member -NotePropertyName headRepositoryOwner -NotePropertyValue ([pscustomobject]@{ login = 'gone' }) -Force
+      Use-GhRoutes @(@{ Match = 'pr view 7 *'; Value = $fork }; @{ Match = 'api repos/o/r/compare/*'; Throw = 'gh: Not Found (HTTP 404)' })
+      (Get-Snap).PullRequests[0].BehindBy | Should -Be 0
+    }
+    It 'skips the compare for a fork with a null head owner' {
+      $fork = Fixture 'pr-7.json'; $fork.isCrossRepository = $true
+      $fork | Add-Member -NotePropertyName headRepositoryOwner -NotePropertyValue $null -Force
+      Use-GhRoutes @(@{ Match = 'pr view 7 *'; Value = $fork })
+      (Get-Snap).PullRequests[0].BehindBy | Should -Be 0
+      Should -Invoke Invoke-ApExternalJson -ModuleName Autopilot -Times 0 -ParameterFilter { ($Arguments -join ' ') -like 'api repos/o/r/compare/*' }
     }
   }
 
