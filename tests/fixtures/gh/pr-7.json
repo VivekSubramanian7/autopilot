@@ -1,0 +1,19 @@
+{"number":7,"title":"Add widget","body":"Part of #12\nAutopilot-Story: #12/s1","author":{"login":"octo"},
+ "baseRefName":"main","headRefName":"agent/issue-12-s1","isDraft":false,"isCrossRepository":false,
+ "labels":[{"name":"agent"},{"name":"bug"}],"createdAt":"2026-12-01T10:00:00Z","updatedAt":"2026-12-02T10:00:00Z",
+ "statusCheckRollup":[
+  {"__typename":"CheckRun","name":"build","status":"COMPLETED","conclusion":"SUCCESS","detailsUrl":"https://github.com/o/r/actions/runs/111/job/1"},
+  {"__typename":"CheckRun","name":"test","status":"IN_PROGRESS","conclusion":"","detailsUrl":"https://github.com/o/r/actions/runs/111/job/2"},
+  {"__typename":"StatusContext","context":"ci/legacy","state":"FAILURE","targetUrl":"https://ci.example/1"}],
+ "commits":[
+  {"oid":"aaa111","committedDate":"2026-12-01T10:05:00Z","messageHeadline":"feat: widget","messageBody":"Body text\n\nAutopilot-Run: run-42"},
+  {"oid":"bbb222","committedDate":"2026-12-02T09:00:00Z","messageHeadline":"tweak by human","messageBody":""}],
+ "comments":[
+  {"author":{"login":"octo"},"body":"<!-- autopilot:note story=s1 result=failed -->\nit broke","createdAt":"2026-12-01T11:00:00Z"},
+  {"author":{"login":"octo"},"body":"<!-- autopilot:summary -->\nrun summary","createdAt":"2026-12-01T12:00:00Z"},
+  {"author":{"login":"human"},"body":"looks good","createdAt":"2026-12-01T13:00:00Z"}],
+ "reviews":[
+  {"author":{"login":"octo"},"body":"<!-- autopilot:review -->\nnits","submittedAt":"2026-12-02T08:00:00Z"},
+  {"author":{"login":"human"},"body":"please change","submittedAt":"2026-12-02T08:30:00Z"}],
+ "files":[{"path":"src/widget.ts","additions":10,"deletions":2}],
+ "closingIssuesReferences":[{"number":7}]}

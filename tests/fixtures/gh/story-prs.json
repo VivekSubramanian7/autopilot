@@ -1,0 +1,2 @@
+[{"number":30,"state":"MERGED","isDraft":false,"headRefName":"agent/issue-12-s2","body":"Part of #12\nAutopilot-Story: #12/s2\n","files":[{"path":"src/a.ts"}]},
+ {"number":31,"state":"OPEN","isDraft":true,"headRefName":"x","body":"mentions Autopilot-Story: #120/s9 only","files":[]}]

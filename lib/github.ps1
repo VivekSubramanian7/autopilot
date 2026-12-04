@@ -1,0 +1,175 @@
+#Requires -Version 7.4
+# GitHub snapshot gatherer: every read goes through Invoke-ApExternalJson (gh), so a gh failure throws ApExternalError.
+
+function Invoke-GhJson {
+  param([Parameter(Mandatory)][string[]]$Arguments)
+  Invoke-ApExternalJson -Name 'gh' -Arguments $Arguments
+}
+
+# Runs a gh call that may legitimately 404. Returns @{ Found; Value }; any other failure is rethrown.
+function Invoke-GhJsonOr404 {
+  param([Parameter(Mandatory)][string[]]$Arguments)
+  try { @{ Found = $true; Value = (Invoke-GhJson -Arguments $Arguments) } }
+  catch {
+    if ($_.FullyQualifiedErrorId -eq 'ApExternalError' -and $_.Exception.Message -match 'HTTP 404|Not Found') { return @{ Found = $false; Value = $null } }
+    throw
+  }
+}
+
+# Flattens nested arrays (the pages from `gh api --paginate --slurp`) into one list.
+function Expand-GhPage($Pages) {
+  foreach ($p in @($Pages)) {
+    if ($p -is [System.Collections.IList]) { Expand-GhPage $p } elseif ($null -ne $p) { $p }
+  }
+}
+
+function Get-GhLogin($Person) { if ($Person -and $Person.login) { [string]$Person.login } else { '' } }
+
+function ConvertTo-GhNoteAttr([string]$Body) {
+  $attrs = @{}
+  if ($Body -match '^\s*<!--\s*autopilot:note\b([^>]*?)-->') {
+    foreach ($m in [regex]::Matches($Matches[1], '([A-Za-z_][\w-]*)=(\S+)')) { $attrs[$m.Groups[1].Value] = $m.Groups[2].Value }
+  }
+  $attrs
+}
+
+function ConvertTo-GhComment {
+  param($Author, [string]$Body, $CreatedAt, [ValidateSet('comment', 'review', 'inline')][string]$Kind)
+  $Body = [string]$Body
+  @{
+    Author        = $Author
+    Body          = $Body
+    CreatedAt     = [string]$CreatedAt
+    Kind          = $Kind
+    IsAgentNote   = [bool]($Body -match '^\s*<!--\s*autopilot:note\b')
+    NoteAttrs     = (ConvertTo-GhNoteAttr $Body)
+    IsAgentReview = [bool]($Kind -eq 'review' -and $Body -match '^\s*<!--\s*autopilot:review\s*-->')
+    IsSummary     = [bool]($Body -match '^\s*<!--\s*autopilot:summary\s*-->')
+  }
+}
+
+function ConvertTo-GhCheck($Item) {
+  if ($Item.PSObject.Properties['context']) {
+    return @{ Name = [string]$Item.context; Conclusion = ([string]$Item.state).ToUpperInvariant(); DetailsUrl = [string]$Item.targetUrl }
+  }
+  $c = if ($Item.conclusion) { ([string]$Item.conclusion).ToUpperInvariant() } else { 'PENDING' }
+  @{ Name = [string]$Item.name; Conclusion = $c; DetailsUrl = [string]$Item.detailsUrl }
+}
+
+function Get-GhPullRequest {
+  param([string]$Repo, [int]$Number)
+  $fields = 'number,title,body,author,baseRefName,headRefName,isDraft,isCrossRepository,labels,createdAt,updatedAt,statusCheckRollup,commits,comments,reviews,files,closingIssuesReferences'
+  $pr = Invoke-GhJson -Arguments @('pr', 'view', "$Number", '--repo', $Repo, '--json', $fields)
+  $author = Get-GhLogin $pr.author
+  $inline = Invoke-GhJson -Arguments @('api', '--paginate', '--slurp', "repos/$Repo/pulls/$Number/comments")
+  # The compare head for a fork is owner:branch; the fork owner is taken to be the PR author.
+  $head = if ($pr.isCrossRepository) { "${author}:$($pr.headRefName)" } else { [string]$pr.headRefName }
+  $behind = 0
+  $cmp = Invoke-GhJsonOr404 -Arguments @('api', "repos/$Repo/compare/$($pr.baseRefName)...$head")
+  if ($cmp.Found -and $cmp.Value) { $behind = [int]$cmp.Value.behind_by }
+
+  $comments = [System.Collections.Generic.List[object]]::new()
+  foreach ($c in @($pr.comments)) { $comments.Add((ConvertTo-GhComment (Get-GhLogin $c.author) $c.body $c.createdAt 'comment')) }
+  foreach ($r in @($pr.reviews)) { $comments.Add((ConvertTo-GhComment (Get-GhLogin $r.author) $r.body $r.submittedAt 'review')) }
+  foreach ($c in @(Expand-GhPage $inline)) { $comments.Add((ConvertTo-GhComment (Get-GhLogin $c.user) $c.body $c.created_at 'inline')) }
+
+  @{
+    Number            = [int]$pr.number
+    Title             = [string]$pr.title
+    Body              = [string]$pr.body
+    Author            = $author
+    BaseRef           = [string]$pr.baseRefName
+    HeadRef           = [string]$pr.headRefName
+    IsDraft           = [bool]$pr.isDraft
+    IsCrossRepository = [bool]$pr.isCrossRepository
+    Labels            = [string[]]@(@($pr.labels) | ForEach-Object { $_.name })
+    CreatedAt         = [string]$pr.createdAt
+    UpdatedAt         = [string]$pr.updatedAt
+    BehindBy          = $behind
+    Checks            = @(@($pr.statusCheckRollup) | Where-Object { $_ } | ForEach-Object { ConvertTo-GhCheck $_ })
+    Commits           = @(@($pr.commits) | ForEach-Object {
+        @{ Oid = [string]$_.oid; Date = [string]$_.committedDate
+           IsAgent = [bool](("$($_.messageHeadline)`n$($_.messageBody)") -match '(?m)^Autopilot-Run:') } })
+    Comments          = @($comments)
+    Files             = @(@($pr.files) | ForEach-Object { @{ Path = [string]$_.path; Additions = [int]$_.additions; Deletions = [int]$_.deletions } })
+    LinkedIssues      = [int[]]@(@($pr.closingIssuesReferences) | ForEach-Object { $_.number })
+  }
+}
+
+function Get-GhStoryPr {
+  param([string]$Repo, [int]$Issue)
+  # No date filter: an old merged story PR must still count as merged.
+  $search = "`"Autopilot-Story: #$Issue/`" in:body"
+  $prs = Invoke-GhJson -Arguments @('pr', 'list', '--repo', $Repo, '--state', 'all', '--search', $search, '--limit', '200', '--json', 'number,state,isDraft,headRefName,body,files')
+  foreach ($p in @($prs)) {
+    # The search is fuzzy: keep only PRs whose body really has the line for this issue.
+    if ([string]$p.body -notmatch "(?m)^Autopilot-Story:\s*#$Issue/(\S+)") { continue }
+    @{ Number = [int]$p.number; Issue = $Issue; StoryId = $Matches[1]; State = ([string]$p.state).ToLowerInvariant()
+       IsDraft = [bool]$p.isDraft; HeadRef = [string]$p.headRefName; Files = [string[]]@(@($p.files) | ForEach-Object { $_.path }) }
+  }
+}
+
+function Get-ApRepoSnapshot {
+  [CmdletBinding()]
+  param(
+    [Parameter(Mandatory)][string]$Repo,
+    [Parameter(Mandatory)][System.Collections.IDictionary]$RepoConfig,
+    [Parameter(Mandatory)][DateTimeOffset]$Now,
+    [Parameter(Mandatory)][DateTimeOffset]$Since
+  )
+  $view = Invoke-GhJson -Arguments @('repo', 'view', $Repo, '--json', 'visibility,defaultBranchRef')
+  $defaultBranch = [string]$view.defaultBranchRef.name
+
+  $wf = Invoke-GhJsonOr404 -Arguments @('api', "repos/$Repo/contents/.github/workflows")
+
+  $baseBranches = @($RepoConfig['pr_scope']['base_branches'])
+  $open = Invoke-GhJson -Arguments @('pr', 'list', '--repo', $Repo, '--state', 'open', '--limit', '200', '--json', 'number,baseRefName')
+  $pullRequests = @(@($open) | Where-Object { $_.baseRefName -in $baseBranches } | ForEach-Object { Get-GhPullRequest -Repo $Repo -Number $_.number })
+
+  $label = [string]$RepoConfig['jobs']['issues_to_prs']['label']
+  $issueRows = Invoke-GhJson -Arguments @('issue', 'list', '--repo', $Repo, '--state', 'open', '--label', $label, '--limit', '200',
+    '--json', 'number,title,body,author,labels,createdAt,updatedAt,comments')
+  $issues = @(@($issueRows) | ForEach-Object {
+      @{
+        Number    = [int]$_.number
+        Title     = [string]$_.title
+        Body      = [string]$_.body
+        Author    = Get-GhLogin $_.author
+        Labels    = [string[]]@(@($_.labels) | ForEach-Object { $_.name })
+        CreatedAt = [string]$_.createdAt
+        UpdatedAt = [string]$_.updatedAt
+        Comments  = @(@($_.comments) | ForEach-Object { ConvertTo-GhComment (Get-GhLogin $_.author) $_.body $_.createdAt 'comment' })
+      }
+    })
+
+  $registryText = $null
+  $reg = Invoke-GhJsonOr404 -Arguments @('api', "repos/$Repo/contents/$($RepoConfig['knowledge']['registry'])")
+  if ($reg.Found -and $reg.Value.content) {
+    $registryText = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String(([string]$reg.Value.content -replace '\s', '')))
+  }
+
+  $tree = Invoke-GhJson -Arguments @('api', "repos/$Repo/git/trees/${defaultBranch}?recursive=1")
+  if ($tree.truncated) {
+    throw (New-ApError -Id 'ApExternalError' -Message "The file tree of $Repo is truncated by GitHub, so plans cannot be validated against it.")
+  }
+  $repoFiles = [string[]]@(@($tree.tree) | Where-Object { $_.type -eq 'blob' } | ForEach-Object { $_.path })
+
+  $storyPrs = @($issues | Where-Object { $_.Labels -contains 'agent:planned' } | ForEach-Object { Get-GhStoryPr -Repo $Repo -Issue $_.Number })
+
+  $sinceText = $Since.ToUniversalTime().ToString("yyyy-MM-dd'T'HH:mm:ss'Z'")
+  $merged = Invoke-GhJson -Arguments @('pr', 'list', '--repo', $Repo, '--state', 'merged', '--search', "merged:>=$sinceText", '--limit', '200', '--json', 'number,headRefName,mergedAt')
+  $mergedSince = @(@($merged) | ForEach-Object { @{ Number = [int]$_.number; HeadRef = [string]$_.headRefName; MergedAt = [string]$_.mergedAt } })
+
+  @{
+    Repo          = $Repo
+    Visibility    = ([string]$view.visibility).ToLowerInvariant()
+    DefaultBranch = $defaultBranch
+    HasWorkflows  = [bool]$wf.Found
+    PullRequests  = $pullRequests
+    Issues        = $issues
+    RegistryText  = $registryText
+    RepoFiles     = $repoFiles
+    StoryPrs      = $storyPrs
+    MergedSince   = $mergedSince
+  }
+}

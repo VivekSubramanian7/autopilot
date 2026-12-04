@@ -1,0 +1,191 @@
+BeforeAll {
+  Import-Module "$PSScriptRoot/../Autopilot.psd1" -Force
+  $script:Fx = Join-Path $PSScriptRoot 'fixtures/gh'
+  function script:Fixture([string]$Name) { Get-Content -Raw (Join-Path $script:Fx $Name) | ConvertFrom-Json -Depth 100 }
+  function script:New-NotFound { throw (New-ApError -Id 'ApExternalError' -Message 'gh api x exited 1: gh: Not Found (HTTP 404)') }
+
+  # Routes are matched in order against the space-joined gh arguments (wildcards). Json = fixture name, Throw = stderr text.
+  function script:Use-GhRoutes([hashtable[]]$Overrides = @()) {
+    $routes = [System.Collections.Generic.List[hashtable]]::new()
+    foreach ($o in $Overrides) { $routes.Add($o) }
+    $defaults = @(
+      @{ Match = 'repo view *';                       Json = 'repo-view.json' }
+      @{ Match = 'api repos/o/r/contents/.github/workflows'; Json = 'workflows.json' }
+      @{ Match = 'pr list * --state open *';          Json = 'pr-list.json' }
+      @{ Match = 'pr view 7 *';                       Json = 'pr-7.json' }
+      @{ Match = 'api --paginate --slurp repos/o/r/pulls/7/comments'; Json = 'inline-comments.json' }
+      @{ Match = 'api repos/o/r/compare/*';           Json = 'compare.json' }
+      @{ Match = 'issue list *';                      Json = 'issues.json' }
+      @{ Match = 'api repos/o/r/contents/features.yaml'; Json = 'registry.json' }
+      @{ Match = 'api repos/o/r/git/trees/*';         Json = 'tree.json' }
+      @{ Match = 'pr list * --state all *';           Json = 'story-prs.json' }
+      @{ Match = 'pr list * --state merged *';        Json = 'merged.json' }
+    )
+    foreach ($d in $defaults) { $routes.Add($d) }
+    $global:ApTestGhRoutes = $routes   # mock bodies run in module scope, so route data travels via a global (removed in AfterAll)
+    $global:ApTestGhFx = $script:Fx
+    Mock Invoke-ApExternalJson -ModuleName Autopilot -MockWith {
+      $line = $Arguments -join ' '
+      foreach ($r in $global:ApTestGhRoutes) {
+        if ($line -like $r.Match) {
+          if ($r.Throw) { throw (New-ApError -Id 'ApExternalError' -Message $r.Throw) }
+          if ($r.Contains('Value')) { return $r.Value }
+          return (Get-Content -Raw (Join-Path $global:ApTestGhFx $r.Json) | ConvertFrom-Json -Depth 100)
+        }
+      }
+      throw "unmocked gh call: $line"
+    }
+  }
+
+  $script:Config = Get-ApDefaultConfig
+  $script:Now = [DateTimeOffset]::Parse('2026-12-04T12:00:00Z')
+  $script:Since = [DateTimeOffset]::Parse('2026-11-27T12:00:00Z')
+  function script:Get-Snap { Get-ApRepoSnapshot -Repo 'o/r' -RepoConfig $script:Config -Now $script:Now -Since $script:Since }
+}
+
+Describe 'Get-ApRepoSnapshot' {
+  AfterAll { Remove-Variable -Name ApTestGhRoutes, ApTestGhFx -Scope Global -ErrorAction SilentlyContinue }
+  Context 'repo level' {
+    It 'takes visibility and default branch from gh repo view and uses the branch for the tree' {
+      Use-GhRoutes
+      $s = Get-Snap
+      $s.Repo | Should -Be 'o/r'
+      $s.Visibility | Should -Be 'private'
+      $s.DefaultBranch | Should -Be 'trunk'
+      Should -Invoke Invoke-ApExternalJson -ModuleName Autopilot -ParameterFilter { ($Arguments -join ' ') -like '*git/trees/trunk?recursive=1*' }
+      $s.RepoFiles | Should -Be @('src/widget.ts', 'features.yaml')
+    }
+    It 'sets HasWorkflows true when the workflows folder exists, false on 404' {
+      Use-GhRoutes
+      (Get-Snap).HasWorkflows | Should -BeTrue
+      Use-GhRoutes @(@{ Match = 'api repos/o/r/contents/.github/workflows'; Throw = 'gh: Not Found (HTTP 404)' })
+      (Get-Snap).HasWorkflows | Should -BeFalse
+    }
+    It 'rethrows a non-404 error on the workflows path' {
+      Use-GhRoutes @(@{ Match = 'api repos/o/r/contents/.github/workflows'; Throw = 'gh: Server Error (HTTP 500)' })
+      { Get-Snap } | Should -Throw -ErrorId 'ApExternalError'
+    }
+    It 'decodes the registry, and gives $null on 404' {
+      Use-GhRoutes
+      (Get-Snap).RegistryText | Should -Be "features:`n  - id: a`n"
+      Use-GhRoutes @(@{ Match = 'api repos/o/r/contents/features.yaml'; Throw = 'gh: Not Found (HTTP 404)' })
+      (Get-Snap).RegistryText | Should -BeNullOrEmpty
+    }
+    It 'throws ApExternalError when the tree is truncated' {
+      Use-GhRoutes @(@{ Match = 'api repos/o/r/git/trees/*'; Value = [pscustomobject]@{ truncated = $true; tree = @() } })
+      { Get-Snap } | Should -Throw -ErrorId 'ApExternalError'
+    }
+    It 'throws ApExternalError when gh pr list fails (Review Focus 1)' {
+      Use-GhRoutes @(@{ Match = 'pr list * --state open *'; Throw = 'gh pr list exited 1: not logged in' })
+      { Get-Snap } | Should -Throw -ErrorId 'ApExternalError'
+    }
+  }
+
+  Context 'pull requests' {
+    BeforeEach { Use-GhRoutes; $script:S = Get-Snap; $script:Pr = $script:S.PullRequests[0] }
+    It 'maps the scalar fields' {
+      $script:S.PullRequests.Count | Should -Be 1
+      $script:Pr.Number | Should -Be 7
+      $script:Pr.Author | Should -Be 'octo'
+      $script:Pr.BaseRef | Should -Be 'main'
+      $script:Pr.HeadRef | Should -Be 'agent/issue-12-s1'
+      $script:Pr.IsDraft | Should -BeFalse
+      $script:Pr.IsCrossRepository | Should -BeFalse
+      $script:Pr.Labels | Should -Be @('agent', 'bug')
+      $script:Pr.BehindBy | Should -Be 3
+      $script:Pr.LinkedIssues | Should -Be @(7)
+      $script:Pr.Files[0].Path | Should -Be 'src/widget.ts'
+      $script:Pr.Files[0].Additions | Should -Be 10
+    }
+    It 'flags agent commits by the Autopilot-Run trailer' {
+      $script:Pr.Commits.Count | Should -Be 2
+      $script:Pr.Commits[0].IsAgent | Should -BeTrue
+      $script:Pr.Commits[0].Oid | Should -Be 'aaa111'
+      $script:Pr.Commits[1].IsAgent | Should -BeFalse
+    }
+    It 'maps check runs and status contexts to Name/Conclusion/DetailsUrl' {
+      $c = $script:Pr.Checks
+      $c.Count | Should -Be 3
+      $c[0].Conclusion | Should -Be 'SUCCESS'
+      $c[0].DetailsUrl | Should -BeLike '*/actions/runs/111/*'
+      $c[1].Conclusion | Should -Be 'PENDING'
+      $c[2].Name | Should -Be 'ci/legacy'
+      $c[2].Conclusion | Should -Be 'FAILURE'
+    }
+    It 'merges comments, reviews and inline comments with their kinds and markers' {
+      $cm = $script:Pr.Comments
+      $cm.Count | Should -Be 7
+      @($cm | Where-Object { $_.Kind -eq 'comment' }).Count | Should -Be 3
+      @($cm | Where-Object { $_.Kind -eq 'review' }).Count | Should -Be 2
+      @($cm | Where-Object { $_.Kind -eq 'inline' }).Count | Should -Be 2
+      $note = $cm[0]
+      $note.IsAgentNote | Should -BeTrue
+      $note.NoteAttrs.story | Should -Be 's1'
+      $note.NoteAttrs.result | Should -Be 'failed'
+      @($cm | Where-Object { $_.IsSummary }).Count | Should -Be 1
+      @($cm | Where-Object { $_.IsAgentReview }).Count | Should -Be 1
+      ($cm | Where-Object { $_.Kind -eq 'review' -and $_.IsAgentReview }).Author | Should -Be 'octo'
+      ($cm | Where-Object { $_.Body -eq 'looks good' }).IsAgentNote | Should -BeFalse
+      @($cm | Where-Object { $_.Kind -eq 'inline' -and $_.IsAgentNote }).Count | Should -Be 1
+    }
+    It 'reads every page of inline comments' {
+      Should -Invoke Invoke-ApExternalJson -ModuleName Autopilot -ParameterFilter { ($Arguments -join ' ') -eq 'api --paginate --slurp repos/o/r/pulls/7/comments' }
+    }
+    It 'does not view PRs whose base is outside pr_scope.base_branches' {
+      Should -Invoke Invoke-ApExternalJson -ModuleName Autopilot -Times 0 -ParameterFilter { ($Arguments -join ' ') -like 'pr view 8 *' }
+      Should -Invoke Invoke-ApExternalJson -ModuleName Autopilot -Times 1 -ParameterFilter { ($Arguments -join ' ') -like 'pr view 7 *' }
+    }
+    It 'uses owner:branch in the compare call for cross-repository PRs' {
+      $fork = Fixture 'pr-7.json'
+      $fork.isCrossRepository = $true
+      Use-GhRoutes @(@{ Match = 'pr view 7 *'; Value = $fork })
+      $null = Get-Snap
+      Should -Invoke Invoke-ApExternalJson -ModuleName Autopilot -ParameterFilter { ($Arguments -join ' ') -eq 'api repos/o/r/compare/main...octo:agent/issue-12-s1' }
+    }
+  }
+
+  Context 'issues' {
+    BeforeEach { Use-GhRoutes; $script:S = Get-Snap }
+    It 'maps issues and parses note attributes in issue comments (F11)' {
+      $script:S.Issues.Count | Should -Be 2
+      $i = $script:S.Issues[0]
+      $i.Number | Should -Be 12
+      $i.Author | Should -Be 'owner'
+      $i.Labels | Should -Contain 'agent:planned'
+      $i.Comments[0].Kind | Should -Be 'comment'
+      $i.Comments[0].IsAgentNote | Should -BeTrue
+      $i.Comments[0].NoteAttrs.plan | Should -Be 'invalid'
+      $script:S.Issues[1].Comments.Count | Should -Be 0
+    }
+    It 'lists issues by the configured label' {
+      Should -Invoke Invoke-ApExternalJson -ModuleName Autopilot -ParameterFilter { ($Arguments -join ' ') -like 'issue list*--label agent *' }
+    }
+  }
+
+  Context 'story PRs and merged PRs' {
+    It 'finds story PRs for planned issues only, any age, with parsed ids' {
+      Use-GhRoutes
+      $s = Get-Snap
+      Should -Invoke Invoke-ApExternalJson -ModuleName Autopilot -Times 1 -ParameterFilter { ($Arguments -join ' ') -like 'pr list*--state all*Autopilot-Story: #12/*' }
+      Should -Invoke Invoke-ApExternalJson -ModuleName Autopilot -Times 0 -ParameterFilter { ($Arguments -join ' ') -like 'pr list*--state all*Autopilot-Story: #13/*' }
+      $s.StoryPrs.Count | Should -Be 1
+      $s.StoryPrs[0].Number | Should -Be 30
+      $s.StoryPrs[0].Issue | Should -Be 12
+      $s.StoryPrs[0].StoryId | Should -Be 's2'
+      $s.StoryPrs[0].State | Should -Be 'merged'
+      $s.StoryPrs[0].Files | Should -Be @('src/a.ts')
+    }
+    It 'does not date-filter the story search (F15)' {
+      Use-GhRoutes
+      $null = Get-Snap
+      Should -Invoke Invoke-ApExternalJson -ModuleName Autopilot -Times 0 -ParameterFilter { ($Arguments -join ' ') -like 'pr list*--state all*merged:*' -or ($Arguments -join ' ') -like 'pr list*--state all*created:*' }
+    }
+    It 'searches MergedSince from -Since (F13)' {
+      Use-GhRoutes
+      $s = Get-Snap
+      Should -Invoke Invoke-ApExternalJson -ModuleName Autopilot -ParameterFilter { ($Arguments -join ' ') -like '*--state merged*merged:>=2026-11-27T12:00:00Z*' }
+      $s.MergedSince[0].Number | Should -Be 40
+      $s.MergedSince[0].HeadRef | Should -Be 'agent/issue-9-s1'
+    }
+  }
+}
