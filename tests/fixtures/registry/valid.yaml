@@ -1,0 +1,8 @@
+features:
+  - id: billing
+    paths: [src/billing/**]
+    card: docs/features/billing.md
+  - id: ui
+    paths:
+      - src/ui/**
+    card: docs/features/ui.md
