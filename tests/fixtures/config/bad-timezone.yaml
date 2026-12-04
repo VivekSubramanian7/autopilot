@@ -1,0 +1,3 @@
+version: 1
+schedule:
+  timezone: Mars/Base

@@ -1,0 +1,3 @@
+version: 1
+schedule:
+  between: "20:00-08:00"

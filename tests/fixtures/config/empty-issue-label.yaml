@@ -1,0 +1,3 @@
+version: 1
+jobs:
+  issues_to_prs: { label: "" }

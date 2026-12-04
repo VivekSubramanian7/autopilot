@@ -1,0 +1,3 @@
+version: 1
+pr_scope:
+  base_branches: []

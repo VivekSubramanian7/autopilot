@@ -1,0 +1,9 @@
+version: 1
+repos:
+  - name: owner/my-app
+  - name: owner/my-api
+    jobs: { review_prs: { on: false } }
+    sandbox: { test: "npm test", memory: 8g }
+sandbox:
+  test: "make test"
+  cpus: 4

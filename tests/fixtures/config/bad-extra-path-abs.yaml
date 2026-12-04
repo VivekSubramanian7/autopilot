@@ -1,0 +1,3 @@
+version: 1
+planning:
+  allowed_extra_paths: ["/etc/passwd"]

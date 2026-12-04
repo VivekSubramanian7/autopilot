@@ -1,0 +1,89 @@
+# autopilot config. Edit this file, then run `autopilot apply`.
+# Anything you leave out gets the default shown here.
+version: 1                   # required
+
+engine: auto                 # auto = this computer's scheduler (launchd on macOS). Reserved: "runners" later.
+
+schedule:                    # when the agent wakes up
+  # timezone: Europe/Berlin  # IANA name; default is this computer's timezone. On macOS it must be empty or the Mac's own zone.
+  every: 15m                 # interval: 15m, 20m, 30m, 1h, 2h, 3h, 4h, 6h, 8h or 12h (never under 15m) ...
+  between: "08:00-20:00"     # ... only inside this daily window; whole hours, ends after it starts (optional)
+  days: [mon, tue, wed, thu, fri, sat, sun]   # days it may run
+  at: []                     # OR exact times instead of an interval: ["07:00", "13:00"]. Quote them. Remove `every` when you use this.
+  pause: []                  # dates with no runs, e.g. ["2026-12-24", "2026-12-31"]
+
+workspace: ~/agent/repos     # where repos are cloned (macOS default; C:\agent\repos on Windows)
+stale_after: 2h              # an agent:working item older than this is re-queued
+
+repos:                       # the repos the agent works on
+  - name: owner/your-repo    # placeholder: replace with a real owner/repo
+  # - name: owner/other-repo
+  #   jobs: { review_prs: { on: false } }       # per-repo override (jobs, merge, allow_public, sandbox)
+
+pr_scope:                    # which open PRs the PR jobs work on
+  base_branches: [main]      # PRs that target these branches
+  label: ""                  # empty = every open PR; set e.g. "agent-help" to opt in per PR
+  skip_drafts: true
+  skip_authors: [dependabot]
+
+reviewers: []                # GitHub logins asked to review every PR the agent opens or updates
+
+jobs:                        # defaults for all repos, in priority order
+  fix_ci:              { on: true }    # PRs in pr_scope with failing checks
+  fix_review_comments: { on: true }    # PRs in pr_scope with new review comments
+  update_from_main:    { on: false }   # PRs in pr_scope that are behind their base branch
+  review_prs:          { on: true }    # PRs in pr_scope not yet reviewed
+  issues_to_prs:       { on: true, label: agent, branch_prefix: agent/ }   # label cannot be empty
+
+planning:                    # top-level only: not a per-repo override
+  require_approval: false    # true: stories wait until you add the `plan-ok` label to the issue
+  max_stories: 6             # a plan with more stories is rejected and must be split
+  allowed_extra_paths: ["**/*.test.*", "**/__tests__/**", "docs/features/**", "package-lock.json"]   # a PR may touch these outside its touch set
+
+knowledge:
+  registry: features.yaml
+  cards_dir: docs/features
+  audit_every: 7d            # how often cards are checked against merges the agent didn't make
+
+models:                      # opus, sonnet, haiku, or a full id like claude-sonnet-4-5
+  run_lead: haiku
+  planner: opus
+  implementer: sonnet
+  implementer_escalation: opus   # for size: l stories and one retry after a failed attempt
+  reviewer: opus
+  explorer: haiku
+  knowledge: haiku
+  mapper: opus
+
+merge:                       # merging is off by default
+  allowed: false             # the agent never merges unless this is true
+  only_agent_prs: true       # when allowed: only PRs on agent/ branches
+  require_label: ship-it     # ...that you have labeled this ("" = no label needed, then require_green_ci must stay true)
+  require_green_ci: true     # ...and whose checks all pass
+  method: squash             # squash | merge | rebase
+
+sandbox:                     # per-repo overrides allowed, except agent_shell
+  image: auto                # auto = .autopilot/Dockerfile, else .devcontainer/; none = no local builds/tests (CI only)
+  setup: ""                  # e.g. "npm ci"; runs WITH network
+  test: ""                   # e.g. "npm test"; runs with NO network. Empty = the agent cannot run tests locally (warning)
+  build: ""                  # optional, e.g. "npm run build"; runs with no network
+  cpus: 2
+  memory: 4g                 # Docker syntax: 512m, 4g
+  pids: 2048
+  timeout: 20m
+  agent_shell: auto          # auto, true or false; top-level only. auto = on for macOS when supported
+
+enforcement:
+  claude_deny_rules: true    # write Claude Code deny rules
+  protect_main_on_github: false   # also add a GitHub ruleset on main (needs admin)
+
+rules:
+  extra_instructions: ""     # appended to the prompt, e.g. "run npm test before pushing". Never put secrets here.
+
+run:
+  max_duration: 4h           # don't start new items after this
+  max_tasks: 30              # cap per run
+  parallel_lanes: 1          # story workers at once; stays 1 until spike item M3 confirms parallel sub-agents
+  reuse_lane_session: false  # true: the next story on the same files resumes the previous session
+  task_timeout: 45m          # give up on one item after this
+  post_summary: true         # comment on the pinned "autopilot log" issue per repo

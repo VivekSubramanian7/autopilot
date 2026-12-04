@@ -1,0 +1,3 @@
+version: 1
+schedule:
+  at: ["25:00"]

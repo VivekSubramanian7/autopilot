@@ -1,0 +1,3 @@
+version: 1
+sandbox:
+  memory: 4gb

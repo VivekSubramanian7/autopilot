@@ -1,0 +1,3 @@
+version: 1
+schedule:
+  pause: [2026-12-24]

@@ -34,7 +34,8 @@ function Merge-ApHashtable {
   $result = [ordered]@{}
   foreach ($k in $Base.Keys) {
     $v = $Base[$k]
-    $result[$k] = if ($v -is [System.Collections.IDictionary]) { Merge-ApHashtable -Base $v -Override @{} } else { $v }
+    # Plain if-statement, not an if-expression: an expression would unroll arrays (one item becomes a scalar, none becomes $null).
+    if ($v -is [System.Collections.IDictionary]) { $result[$k] = Merge-ApHashtable -Base $v -Override @{} } else { $result[$k] = $v }
   }
   foreach ($k in $Override.Keys) {
     $v = $Override[$k]

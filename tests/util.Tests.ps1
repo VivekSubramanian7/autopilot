@@ -19,6 +19,13 @@ Describe 'Merge-ApHashtable' {
     $m.jobs.fix_ci.on | Should -BeTrue
     $m.jobs.review_prs.on | Should -BeFalse
   }
+  It 'keeps base arrays intact: one item stays an array, none stays empty' {
+    $m = Merge-ApHashtable -Base @{ one = @('main'); none = @() } -Override @{}
+    , $m.one | Should -BeOfType [object[]]
+    $m.one | Should -Be @('main')
+    , $m.none | Should -BeOfType [object[]]
+    $m.none.Count | Should -Be 0
+  }
   It 'replaces arrays' { (Merge-ApHashtable -Base @{a=@(1,2)} -Override @{a=@(3)}).a | Should -Be @(3) }
   It 'deep merges ordered YAML maps' {   # pre-flight F10
     $b = ConvertFrom-Yaml "jobs:`n  fix_ci: { on: true }`n  review_prs: { on: true }`n" -Ordered

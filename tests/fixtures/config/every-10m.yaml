@@ -1,0 +1,3 @@
+version: 1
+schedule:
+  every: 10m

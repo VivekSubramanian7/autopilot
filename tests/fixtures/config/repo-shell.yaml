@@ -1,0 +1,4 @@
+version: 1
+repos:
+  - name: owner/a
+    sandbox: { agent_shell: false }
