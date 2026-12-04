@@ -1353,7 +1353,7 @@ Behaviour (spec, "The one line", macOS):
   - deny rules honoured under `claude -p`: `(Get-ApPlatformDefaults).DenyRulesHonoured` (spike item M5; if not → "enforcement is prompt-only") (pre-flight F7);
   - per repo: `RegistryText` present (hint `autopilot map <repo>`), `Read-ApRegistry` without errors, every registry path and card file exists;
   - the agent definitions on disk match `New-ApPrompts().Agents` (hint `autopilot apply`), and model pinning works: `(Get-ApPlatformDefaults).ModelPinning` (spike item M3; if not → "all agents run on the run lead's model") (pre-flight F7);
-  - `Test-ApDockerHost` is OK as the agent user; per repo, the sandbox source is found (or `image: none` is shown as information) and `autopilot sandbox build` succeeds for the main clone;
+  - `Test-ApDockerHost` is OK as the agent user; per repo, the sandbox source is found (or `image: none` is shown as information) and `Invoke-ApSandboxBuild` (called directly, as `autopilot map` does) succeeds for the main clone (pre-flight F50);
   - the toolkit folder is **not** writable by the agent user. Plan decision: a probe write, the same on both OSes: try to create `<Toolkit>/.doctor-probe`; if that works, delete it and report not OK, "the agent could change its own sandbox wrapper";
   - when `sandbox.agent_shell` is on: `(Get-ApPlatformDefaults).AgentShellTool` exists (macOS: `/usr/bin/sandbox-exec`, built in; there is no separate `srt` binary to look for on macOS; pre-flight F46), and Claude Code's sandbox settings match `Get-ApAgentShellSandboxSettings`;
   - the platform rows from `Get-ApPlatformDoctorRows -Config -State` (adapter function, same row shape). macOS, in this task:
