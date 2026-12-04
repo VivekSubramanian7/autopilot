@@ -14,11 +14,11 @@ function Get-QueueMax([object[]]$Times) {
   $max
 }
 
-# A comment written by a human: not an autopilot marker comment (note, review, summary, plan), and not empty
-# (a bare APPROVED review has no body).
+# A comment written by a human: not an autopilot marker comment (note, review, summary, plan), not empty
+# (a bare APPROVED review has no body), and not by a bot (codecov, vercel, github-actions, ...).
 function Test-QueueHumanComment($Comment) {
   $body = [string]$Comment.Body
-  [bool]($body.Trim() -and $body -notmatch '^\s*<!--\s*autopilot:')
+  [bool]($body.Trim() -and $body -notmatch '^\s*<!--\s*autopilot:' -and -not (Test-QueueBotLogin ([string]$Comment.Author)))
 }
 
 # The newest of: an agent note, an agent review, an agent commit. Agent inline review comments carry no marker but
@@ -38,6 +38,9 @@ function Test-QueueStartsWith([string]$Text, [string]$Prefix) { [bool]($Prefix -
 
 # dependabot appears as 'dependabot', 'dependabot[bot]' or 'app/dependabot' depending on the API.
 function Get-QueueLogin([string]$Login) { ($Login -replace '^app/', '' -replace '\[bot\]$', '') }
+
+# A bot login carries the 'app/' prefix or the '[bot]' suffix that Get-QueueLogin strips.
+function Test-QueueBotLogin([string]$Login) { [bool]((Get-QueueLogin $Login) -cne $Login) }
 
 function Get-QueueJobRank([string]$Job) {
   $i = [array]::IndexOf($ApJobOrder, $Job)
@@ -97,11 +100,16 @@ function Get-QueuePrJob($Pr, $Snapshot, $RepoConfig) {
   }
 
   $m = $RepoConfig['merge']
+  $labels = @($Pr.Labels)
+  # An agent PR is an agent-branch PR the worker finished (agent:done). Unfinished work (open comments, red CI, a worker
+  # still on it or failed) is never merged.
+  $finished = $labels -notcontains 'agent:working' -and $labels -notcontains 'agent:failed' -and
+    $jobs -notcontains 'fix_ci' -and $jobs -notcontains 'fix_review_comments'
   # Green: every check passed. A repo with workflows must also have reported at least one check (CI not started yet is not green).
   $green = -not @($conclusions | Where-Object { $_ -notin $script:ApGreenChecks }).Count -and -not ($Snapshot.HasWorkflows -and $conclusions.Count -eq 0)
-  if ($m['allowed'] -and -not $Pr.IsDraft -and
-    (-not $m['only_agent_prs'] -or $isAgentBranch) -and
-    (-not [string]$m['require_label'] -or @($Pr.Labels) -contains [string]$m['require_label']) -and
+  if ($m['allowed'] -and -not $Pr.IsDraft -and $finished -and
+    (-not $m['only_agent_prs'] -or ($isAgentBranch -and $labels -contains 'agent:done')) -and
+    (-not [string]$m['require_label'] -or $labels -contains [string]$m['require_label']) -and
     (-not $m['require_green_ci'] -or $green)) { $jobs.Add('merge') }
 
   if ($Pr.IsCrossRepository) { return @($jobs | Where-Object { $_ -eq 'review_prs' }) }   # the agent cannot push to a fork

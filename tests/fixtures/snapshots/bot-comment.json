@@ -1,0 +1,12 @@
+{"Repo":"o/r","HasWorkflows":false,
+ "PullRequests":[
+  {"Number":140,"HeadRef":"feature/bots","Author":"human","CreatedAt":"2026-12-01T10:00:00Z","Commits":[{"Oid":"b0","Date":"2026-12-03T09:00:00Z","IsAgent":false}],
+   "Comments":[
+    {"Author":"octo","Body":"<!-- autopilot:review -->\nLGTM","CreatedAt":"2026-12-03T10:00:00Z","Kind":"review"},
+    {"Author":"codecov[bot]","Body":"Coverage dropped 0.2%","CreatedAt":"2026-12-03T11:00:00Z"},
+    {"Author":"app/vercel","Body":"Preview deployed","CreatedAt":"2026-12-03T11:05:00Z"},
+    {"Author":"github-actions[bot]","Body":"Lint report attached","CreatedAt":"2026-12-03T11:10:00Z","Kind":"inline"}]},
+  {"Number":141,"HeadRef":"feature/people","Author":"human","CreatedAt":"2026-12-01T11:00:00Z","Commits":[{"Oid":"b1","Date":"2026-12-03T09:00:00Z","IsAgent":false}],
+   "Comments":[
+    {"Author":"octo","Body":"<!-- autopilot:review -->\nLGTM","CreatedAt":"2026-12-03T10:00:00Z","Kind":"review"},
+    {"Author":"teammate","Body":"wait, this breaks export","CreatedAt":"2026-12-03T11:00:00Z"}]}]}

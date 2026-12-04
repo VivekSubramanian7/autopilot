@@ -1,9 +1,9 @@
 {"Repo":"o/r","HasWorkflows":true,
  "PullRequests":[
-  {"Number":110,"HeadRef":"agent/m0","Labels":["ship-it"],"CreatedAt":"2026-12-01T10:00:00Z",
+  {"Number":110,"HeadRef":"agent/m0","Labels":["ship-it","agent:done"],"CreatedAt":"2026-12-01T10:00:00Z",
    "Checks":[{"Name":"build","Conclusion":"SUCCESS"},{"Name":"lint","Conclusion":"SKIPPED"},{"Name":"size","Conclusion":"NEUTRAL"}],
    "Commits":[{"Oid":"g0","Date":"2026-12-03T10:00:00Z","IsAgent":true}]},
-  {"Number":111,"HeadRef":"agent/m1","CreatedAt":"2026-12-01T11:00:00Z",
+  {"Number":111,"HeadRef":"agent/m1","Labels":["agent:done"],"CreatedAt":"2026-12-01T11:00:00Z",
    "Checks":[{"Name":"build","Conclusion":"SUCCESS"}],"Commits":[{"Oid":"g1","Date":"2026-12-03T10:00:00Z","IsAgent":true}]},
   {"Number":112,"HeadRef":"agent/m2","Labels":["ship-it"],"CreatedAt":"2026-12-01T12:00:00Z",
    "Checks":[{"Name":"build","Conclusion":"SUCCESS"},{"Name":"test","Conclusion":"PENDING"}],"Commits":[{"Oid":"g2","Date":"2026-12-03T10:00:00Z","IsAgent":true}]},

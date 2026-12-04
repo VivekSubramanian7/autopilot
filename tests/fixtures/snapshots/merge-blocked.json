@@ -1,0 +1,17 @@
+{"Repo":"o/r","HasWorkflows":true,
+ "PullRequests":[
+  {"Number":130,"HeadRef":"agent/w","Labels":["ship-it","agent:done","agent:working"],"CreatedAt":"2026-12-01T10:00:00Z","UpdatedAt":"2026-12-04T08:00:00Z",
+   "Checks":[{"Name":"test","Conclusion":"SUCCESS"}],"Commits":[{"Oid":"w0","Date":"2026-12-03T10:00:00Z","IsAgent":true}]},
+  {"Number":131,"HeadRef":"agent/f","Labels":["ship-it","agent:done","agent:failed"],"CreatedAt":"2026-12-01T11:00:00Z",
+   "Checks":[{"Name":"test","Conclusion":"SUCCESS"}],
+   "Commits":[{"Oid":"w1","Date":"2026-12-03T09:00:00Z","IsAgent":true},{"Oid":"w2","Date":"2026-12-03T11:00:00Z","IsAgent":false}],
+   "Comments":[{"Author":"octo","Body":"<!-- autopilot:note -->\ngave up","CreatedAt":"2026-12-03T10:00:00Z"}]},
+  {"Number":132,"HeadRef":"agent/c","Labels":["ship-it","agent:done"],"CreatedAt":"2026-12-01T12:00:00Z",
+   "Checks":[{"Name":"test","Conclusion":"SUCCESS"}],"Commits":[{"Oid":"w3","Date":"2026-12-03T09:00:00Z","IsAgent":true}],
+   "Comments":[
+    {"Author":"octo","Body":"<!-- autopilot:note -->\ndone","CreatedAt":"2026-12-03T10:00:00Z"},
+    {"Author":"human","Body":"one more change please","CreatedAt":"2026-12-03T11:00:00Z","Kind":"review"}]},
+  {"Number":133,"HeadRef":"agent/r","Labels":["ship-it","agent:done"],"CreatedAt":"2026-12-01T13:00:00Z",
+   "Checks":[{"Name":"test","Conclusion":"FAILURE"}],"Commits":[{"Oid":"w4","Date":"2026-12-03T09:00:00Z","IsAgent":true}]},
+  {"Number":134,"HeadRef":"agent/human-named","Author":"human","Labels":["ship-it"],"CreatedAt":"2026-12-01T14:00:00Z",
+   "Checks":[{"Name":"test","Conclusion":"SUCCESS"}],"Commits":[{"Oid":"w5","Date":"2026-12-03T09:00:00Z","IsAgent":false}]}]}

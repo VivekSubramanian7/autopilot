@@ -109,6 +109,36 @@ Describe 'Build-ApQueue: jobs per PR' {
     Jobs (Build-ApQueue $noLabel @(Get-Snap 'merge') $state $now -Phase work) | Should -Be @('#110:merge', '#111:merge')
     Build-ApQueue $cfg @(Get-Snap 'merge') $state $now -Phase work | Should -BeNullOrEmpty
   }
+  It 'never merges a stale agent:working or an agent:failed PR, even green, labelled and agent:done' {
+    $c = New-Cfg { param($c) $c.merge.allowed = $true }
+    $q = Build-ApQueue $c @(Get-Snap 'merge-blocked') $state $now -Phase work
+    @($q | ForEach-Object { $_ } | Where-Object { $_.Number -in 130, 131 }) | Should -BeNullOrEmpty
+    @($q | ForEach-Object { $_ } | Where-Object { $_.Jobs -contains 'merge' }) | Should -BeNullOrEmpty
+  }
+  It 'only_agent_prs needs agent:done, not just the branch prefix' {
+    $c = New-Cfg { param($c) $c.merge.allowed = $true }
+    @((Build-ApQueue $c @(Get-Snap 'merge-blocked') $state $now -Phase work) | Where-Object { $_.Number -eq 134 }) | Should -BeNullOrEmpty
+    $c = New-Cfg { param($c) $c.merge.allowed = $true; $c.merge.only_agent_prs = $false }
+    Jobs @((Build-ApQueue $c @(Get-Snap 'merge-blocked') $state $now -Phase work) | Where-Object { $_.Number -eq 134 }) | Should -Be @('#134:merge')
+  }
+  It 'drops merge next to open review comments' {
+    $c = New-Cfg { param($c) $c.merge.allowed = $true }
+    Jobs @((Build-ApQueue $c @(Get-Snap 'merge-blocked') $state $now -Phase work) | Where-Object { $_.Number -eq 132 }) | Should -Be @('#132:fix_review_comments')
+  }
+  It 'drops merge next to failing CI even when require_green_ci is off' {
+    $c = New-Cfg { param($c) $c.merge.allowed = $true; $c.merge.require_green_ci = $false }
+    Jobs @((Build-ApQueue $c @(Get-Snap 'merge-blocked') $state $now -Phase work) | Where-Object { $_.Number -eq 133 }) | Should -Be @('#133:fix_ci')
+  }
+  It 'ignores bot comments (app/ prefix or [bot] suffix) for fix_review_comments' {
+    Jobs (Build-ApQueue $cfg @(Get-Snap 'bot-comment') $state $now -Phase work) | Should -Be @('#141:fix_review_comments')
+  }
+  It 'uses a non-default branch_prefix for agent PRs' {
+    $c = New-Cfg { param($c) $c.jobs.issues_to_prs.branch_prefix = 'auto/'; $c.merge.allowed = $true }
+    # agent/ is now a human branch: it gets reviewed, and only_agent_prs refuses to merge it.
+    (Build-ApQueue $c @($snapNoCi) $state $now -Phase work)[0].Jobs | Should -Be @('review_prs')
+    $snap = Get-Snap 'no-ci'; $snap.PullRequests[0].HeadRef = 'auto/docs-typo'
+    (Build-ApQueue $c @($snap) $state $now -Phase work)[0].Jobs | Should -Be @('merge')
+  }
   It 'never merges a draft' {
     $snap = Get-Snap 'no-ci'; $snap.PullRequests[0].IsDraft = $true
     $c = New-Cfg { param($c) $c.merge.allowed = $true; $c.pr_scope.skip_drafts = $false }
