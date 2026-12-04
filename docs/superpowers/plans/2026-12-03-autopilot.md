@@ -13,7 +13,7 @@
 **Tech Stack:**
 - PowerShell 7.4+ (the module, on both OSes).
 - zsh, macOS's built-in `/bin/zsh` (`install.sh` only).
-- Pester 5.5+.
+- Pester 6.2+ (pre-flight F1). Pester 5-only syntax is not allowed: no `It -Pending` (use `-Skip`) and no `Assert-MockCalled` (use `Should -Invoke`).
 - `powershell-yaml`.
 - `shellcheck` (best-effort lint of `install.sh`, if installed).
 - External CLIs: `gh`, `git`, `claude` (Claude Code), `docker`.
@@ -37,13 +37,13 @@
 
   The toolkit is written only by the admin phase and is read-only to the agent user. The env vars `AUTOPILOT_HOME` / `AUTOPILOT_TOOLKIT` override the data dir and the toolkit dir on both OSes (tests use these).
 - **Platform adapter functions** (plan decision; the core calls only these). macOS implements them now in `lib/platform/macos.ps1`; the Windows layer implements the same names later in `lib/platform/windows.ps1`.
-  - Task 1: `Get-ApPlatform`, `Get-ApPlatformPaths`, `Get-ApPlatformDefaults`, `Get-ApDockerContext`.
+  - Task 1: `Get-ApPlatform` (shared selector in `lib/platform/platform.ps1`, not in an adapter file; pre-flight F69), `Get-ApPlatformPaths`, `Get-ApPlatformDefaults`, `Get-ApDockerContext`.
   - Task 13M: `Get-ApScheduleState`, `Get-ApScheduleChange`, `Invoke-ApScheduleChange`, `Remove-ApSchedule`, `Get-ApSchedulerStatus`, `Test-ApPlatformConfig`.
   - Task 14A: `Get-ApClaudeAuthEnv`.
   - Task 15A: `Test-ApAgentUser`, `Test-ApDockerHost`, `Start-ApDockerHost`, `Get-ApAlwaysOnStatus`, `Test-ApLoginSession`, `Invoke-ApEditFile`.
   - Task 18: `Get-ApPlatformDoctorRows`.
 - macOS launchd labels (exact): `dev.autopilot.run` (the scheduled run, `~/Library/LaunchAgents/dev.autopilot.run.plist`) and `dev.autopilot.colima` (starts Colima at login). The agent user is `agent`. The Keychain item for the `setup-token` fallback has service `dev.autopilot.claude-token` (plan decision).
-- Labels (exact names): `agent` (default for `issues_to_prs.label`), `agent:working`, `agent:done`, `agent:failed`, `agent:reviewed`, `agent:planned`, `agent:needs-info`, `agent:replan`, `plan-ok` (only when `planning.require_approval` is on in some repo), plus `pr_scope.label` when non-empty.
+- Labels (exact names): `agent` (default for `issues_to_prs.label`), `agent:working`, `agent:done`, `agent:failed`, `agent:reviewed`, `agent:planned`, `agent:needs-info`, `agent:replan`, `plan-ok` (only when the top-level `planning.require_approval` is on; `planning` is not a per-repo override, pre-flight F9), plus `pr_scope.label` when non-empty.
 - Markers (exact strings):
   - Handoff note: comment starting `<!-- autopilot:note -->`. A note about a story or plan carries attributes in the marker: `<!-- autopilot:note story=<id> result=done|failed -->`, `<!-- autopilot:note story=<id> widen=<path>,<path> -->`, `<!-- autopilot:note plan=invalid -->`. The queue reads these attributes.
   - Plan: an issue comment starting `<!-- autopilot:plan -->`, followed by exactly one fenced ```` ```yaml ```` block in the spec's plan schema. If there are several, the newest plan comment wins. The owner may edit it.
@@ -57,7 +57,7 @@
 - The log issue title is exactly `autopilot log`. The GitHub ruleset name is `autopilot: protect main`. (Windows layer, later: the loop name is exactly `autopilot`.)
 - Job priority order (constant `$ApJobOrder`, work phase): `merge, fix_ci, implement_story:p0, fix_review_comments, update_from_main, review_prs, implement_story, audit_knowledge`. `plan_issue` runs only in the plan phase.
 - Model values in `models`: `opus`, `sonnet`, `haiku`, or a full id matching `^claude-[a-z0-9-]+$`. Upkeep jobs (`fix_ci`, `fix_review_comments`, `update_from_main`) use `models.implementer`.
-- Touch-set paths: repo-relative with forward slashes, case-sensitive. `*` matches within one segment and `**` matches any depth. **Overlap rule (plan decision, conservative):**
+- Touch-set paths: repo-relative with forward slashes, case-sensitive. `*` matches within one segment and `**` matches any depth, including zero folders: `**/` matches `(?:.*/)?` and a trailing `/**` matches `(?:/.*)?`, so `**/*.test.*` matches a root-level `a.test.ts` (pre-flight F56). The repo root always counts as an existing folder (pre-flight F57). **Overlap rule (plan decision, conservative):**
   - two literal paths overlap when they are equal;
   - a literal and a glob overlap when the glob matches the literal;
   - two globs overlap when one's static prefix (the text before the first wildcard) is a prefix of the other's.
@@ -68,7 +68,10 @@
 - Secret patterns (redaction and detection): `ghp_[A-Za-z0-9]{20,}`, `gho_[A-Za-z0-9]{20,}`, `ghs_[A-Za-z0-9]{20,}`, `github_pat_[A-Za-z0-9_]{20,}`, `sk-ant-[A-Za-z0-9_-]{20,}`, `Bearer\s+[A-Za-z0-9._-]{20,}`. Replacement text: `[REDACTED]`.
 - No secret is ever written to config, state, generated files, briefs or logs.
 - Exported functions use the `Ap` noun prefix (`Verb-ApNoun`).
-- Test command for a file: `pwsh -NoProfile -Command "Invoke-Pester ./tests/<file>.Tests.ps1 -Output Detailed"`. Whole suite: `pwsh -NoProfile -Command "Invoke-Pester ./tests -Output Detailed"`. (Unchanged. The suite runs on the Mac; `install.sh` is tested from Pester too.)
+- Module constants are named `$Ap*` and are exported with the functions: `Export-ModuleMember -Function *-Ap* -Variable Ap*`, and `VariablesToExport = 'Ap*'` in `Autopilot.psd1`. Tests may read them directly (pre-flight F5). Each constant's defining file is named in the task that adds it.
+- Non-interactive external commands go through `Invoke-ApExternal(Json)`, which redirects stdin, stdout and stderr. **Interactive** programs that need the terminal (`claude` sign-in and help, `claude setup-token`, `$EDITOR`, `security ... -w`) go through `Invoke-ApInteractive` (Task 1), which inherits the TTY. Tests mock either one (pre-flight F42).
+- Errors: `ApExternalError`, `ApConfigError` and `ApAuthError` are thrown as `throw (New-ApError -Id <id> -Message <text>)` (Task 1, `lib/errors.ps1`), so `FullyQualifiedErrorId` is the id. Tests assert them with `Should -Throw -ErrorId <id>` (pre-flight F67).
+- Test command for a file: `pwsh -NoProfile -Command "Invoke-Pester ./tests/<file>.Tests.ps1 -Output Detailed"`. Whole suite: `pwsh -NoProfile -Command "Invoke-Pester ./tests -Output Detailed"`. (Unchanged. The suite runs on the Mac with Pester 6.2+; `install.sh` is tested from Pester too.) Every test file starts with its own `BeforeAll { Import-Module "$PSScriptRoot/../Autopilot.psd1" -Force }` and restores any env var it sets (pre-flight F3).
 
 ## Review Focus
 
@@ -102,7 +105,7 @@
 
 ---
 
-### Task 0 (macOS): Spike on the Mac (manual, owner-run; gates Tasks 7C, 9, 12, 13M, 14A, 15A, 16, 17M, 19A)
+### Task 0 (macOS): Spike on the Mac (manual, owner-run; gates Tasks 7C, 9, 12, 13M, 14A, 15A, 16, 17M, 18, 19A; Tasks 1 and 3 ship with safe defaults until it's done, pre-flight F7)
 
 **Files:**
 - Create: `docs/spike-results.md` (a "macOS" section; the Windows spike, Task 0W, adds its own section later)
@@ -137,17 +140,17 @@ Answer each question with the **exact command and its output**. Spike files go u
   3. Put `~agent/.claude/agents/spike-haiku.md` in place with front matter `model: haiku` and a prompt asking it to report which model it runs on. Start it from a `-p` run with `--model sonnet`, and record the model it reports. Record that `--model` sets the run lead's own model.
 - [ ] **Step 5: Resume (item M4).** In run A, note the session id (from `--output-format json` or `~/.claude/projects/`). In run B, run `claude --resume <id> -p "What file did you write last time?"`. Record whether it works from a LaunchAgent.
 - [ ] **Step 6: Colima (item M6).** As `agent`:
-  1. `colima start --cpu 4 --memory 8 --mount-type virtiofs --mount ~/agent/repos:w`, then `docker info`, then `docker run --rm --network none --cap-drop ALL --user 1000:1000 alpine id`.
+  1. `colima start --vm-type vz --cpu 4 --memory 8 --mount-type virtiofs --mount ~/agent/repos:w` (virtiofs needs `vz`; pre-flight F41), then `docker info`, then `docker run --rm --network none --cap-drop ALL --user 1000:1000 alpine id`.
   2. Run that `docker run` from the LaunchAgent, with `agent` in the background. Record whether it works.
-  3. Record that `docker run --rm -v ~/agent/repos/x:/work alpine ls /work` works and that `docker run --rm -v ~/.config:/x alpine ls /x` shows nothing from the host (only the workspace is mounted into the VM).
+  3. Record that `docker run --rm -v ~/agent/repos/x:/work alpine ls /work` works and that `docker run --rm -v ~/.config:/x alpine ls /x` shows nothing from the host (only the workspace is mounted into the VM). Also record whether `docker run --rm --user 1000:1000 -v ~/agent/repos/x:/work alpine touch /work/x` can write to the virtiofs-mounted folder (pre-flight F30).
   4. Time `npm ci && npm test` on a small Node repo, two ways: the worktree bind-mounted from `~/agent/repos`, and with `node_modules` in a named volume.
-  5. Write `dev.autopilot.colima.plist` with `RunAtLoad` true and `ProgramArguments` = the `colima start …` line above. Log `agent` out and in; record whether Colima came up, and how long it took.
+  5. Write `dev.autopilot.colima.plist` with `RunAtLoad` true, `KeepAlive` true and `ProgramArguments` = the `colima start -f …` line above (foreground, as Homebrew's own colima service runs it; pre-flight F41). Log `agent` out and in; record whether Colima came up, how long it took, and that `colima status` still succeeds 5 minutes later.
 - [ ] **Step 7: Claude Code's sandbox on macOS (item M7).**
   1. Turn on Claude Code's sandbox in `~agent/.claude/settings.json` (record the exact keys from the Claude Code docs), with `git`, `gh` and `autopilot` excluded (use a stub `~/bin/autopilot` that runs `docker version`). Deny reads of `~/.config/gh` and `~/Library/Keychains`, and deny all access to `~/.colima/**`.
   2. In a `-p` run from the LaunchAgent, ask Claude Code to: `cat ~/.config/gh/hosts.yml`; `curl https://example.com`; write a file outside the project; `curl --unix-socket ~/.colima/default/docker.sock http://localhost/version`; run the stub `autopilot`. Record whether each is blocked. The stub must **succeed** (it is excluded).
 - [ ] **Step 8: Write it up.**
   1. Fill in the macOS section of `docs/spike-results.md`: one part per item, with the command, the output and the conclusion. Copy the conclusions into the spec's Constraints (items M1–M8).
-  2. Record the values the code needs: `$ApClaudeHeadlessArgs` (M2, Task 14A); `$ApUseSetupToken` (M1, Task 14A: `$true` only if the Keychain login failed in Step 2 but the fallback worked); `$ApMaxParallelLanes` (M3, Task 3); the macOS `AgentShellSupported` value (M7, Task 1); the exact deny-rule strings (M5, Task 12); the `launchctl print` line format (M8, Task 13M).
+  2. Record the values the code needs: `$ApClaudeHeadlessArgs` (M2, Task 14A); `$ApUseSetupToken` (M1, `lib/platform/macos.ps1`, exposed as `(Get-ApPlatformDefaults).UseSetupToken`: `$true` only if the Keychain login failed in Step 2 but the fallback worked; pre-flight F6); `$ApMaxParallelLanes` (M3, Task 3); `$ApModelPinning` (M3, Task 1 constant read by Task 18); `$ApDenyRulesHonoured` (M5, Task 1 constant read by Task 18); the macOS `AgentShellSupported` value and the Seatbelt tool path (M7, Task 1); the exact deny-rule strings (M5, Task 12); the `launchctl print` line format (M8, Task 13M). Until then the code keeps the safe defaults from Tasks 1 and 3 (pre-flight F7).
   3. If M1 fails both ways, or M2 finds no prompt-free mode, stop and bring the result back to the owner before Task 13M. If sub-agents fail (M3), stop before Task 9. If parallel sub-agents fail, `run.parallel_lanes` stays capped at 1 (validation enforces it via the constant). If model pinning fails, every sub-agent runs on the run lead's model: `doctor` shows a warning, and `models` keeps only `run_lead` and `mapper` effective.
 - [ ] **Step 9: Commit.**
 
@@ -161,23 +164,26 @@ git commit -m "docs: macOS spike results for launchd, Claude Code and Colima"
 ### Task 1: Scaffold, module loader, external-command wrapper, platform selection, paths
 
 **Files:**
-- Create: `Autopilot.psd1`, `Autopilot.psm1`, `autopilot.ps1`, `lib/exec.ps1`, `lib/paths.ps1`, `lib/platform/platform.ps1`, `lib/platform/macos.ps1`, `tests/exec.Tests.ps1`, `tests/paths.Tests.ps1`, `tests/platform.Tests.ps1`, `README.md`, `.gitignore`, `tools/dev-setup.ps1`
+- Create: `Autopilot.psd1`, `Autopilot.psm1`, `autopilot.ps1`, `lib/exec.ps1`, `lib/paths.ps1`, `lib/util.ps1` (only the `Protect-ApText` stub; pre-flight F4), `lib/cli.ps1` (`Invoke-ApCli`; pre-flight F66), `lib/errors.ps1` (`New-ApError`; pre-flight F67), `lib/platform/platform.ps1`, `lib/platform/macos.ps1`, `tests/exec.Tests.ps1`, `tests/paths.Tests.ps1`, `tests/platform.Tests.ps1`, `README.md`, `.gitignore`, `tools/dev-setup.ps1`
 
 **Interfaces:**
 - Produces:
   - `Invoke-ApExternal -Name <string> -Arguments <string[]> [-InputText <string>] [-WorkingDirectory <string>] [-Environment <hashtable>]` → `[pscustomobject]@{ ExitCode:int; StdOut:string; StdErr:string }`. Never throws on a non-zero exit. `-Environment` adds variables for the child process only; their values are never logged.
   - `Invoke-ApExternalJson` (same parameters) → the parsed JSON. **Throws** `ApExternalError` (message: name, args, exit code, redacted stderr) when the exit code ≠ 0.
+  - `Invoke-ApInteractive -Name <string> -Arguments <string[]> [-WorkingDirectory <string>] [-Environment <hashtable>]` → `[int]` exit code. No stream is redirected: the child inherits the terminal. Used for every interactive program (Global Constraints; pre-flight F42).
+  - `New-ApError -Id <string> -Message <string>` → an `ErrorRecord` whose `FullyQualifiedErrorId` is `Id` (`ApExternalError`, `ApConfigError`, `ApAuthError`). Callers `throw (New-ApError ...)` (pre-flight F67).
+  - `Protect-ApText <string>` → `[string]`: an identity stub in `lib/util.ps1`, which Task 2 replaces in the same file (pre-flight F4).
   - `Get-ApPaths` → `@{ Home; Config; State; Generated; Runs; Logs; Lock; Toolkit; Temp }`. `Home` is `AUTOPILOT_HOME` if set, else `(Get-ApPlatformPaths).DataDir`. `Toolkit` is `AUTOPILOT_TOOLKIT` if set, else `ToolkitDir`. `Temp` is `TempDir`. The rest are built with `Join-Path` under `Home`: `config.yaml`, `state.json`, `generated`, `runs`, `logs`, `run.lock`.
-  - `Invoke-ApCli -Command <string> -Arguments <string[]>` → `[int]` exit code. `autopilot.ps1` calls it and does `exit` with the result. `help` prints the command list from the spec's Pieces (`setup | apply | doctor | test | run | resume | queue | lock | plan | scope | sweep | worktree | sandbox | map | state | help`), one line each, and returns 0. An unknown command prints the same list and returns 1 (plan decision). Later tasks wire their commands into it.
+  - `Invoke-ApCli -Command <string> -Arguments <string[]>` → `[int]` exit code, in `lib/cli.ps1`; `-Arguments` carries `[AllowEmptyCollection()]` so `@()` binds (pre-flight F66). `autopilot.ps1` calls it and does `exit` with the result. `help` prints the command list from the spec's Pieces (`setup | apply | doctor | test | run | resume | queue | lock | plan | scope | sweep | worktree | sandbox | map | state | help`), one line each, and returns 0. An unknown command prints the same list and returns 1 (plan decision). Later tasks wire their commands into it.
   - **Platform selection** (`lib/platform/platform.ps1`):
     - `Get-ApPlatform` → `'macos'` or `'windows'`; anything else throws "unsupported OS: <name>". It reads `$env:AUTOPILOT_PLATFORM` first (tests only; plan decision), else `$IsMacOS` / `$IsWindows`.
     - After the core files, `Autopilot.psm1` dot-sources `lib/platform/platform.ps1`, which dot-sources **only** `lib/platform/<Get-ApPlatform>.ps1`. A missing adapter file throws "the <name> platform layer isn't built yet".
   - **macOS adapter, first part** (`lib/platform/macos.ps1`; Tasks 13M, 14A, 15A and 18 add the rest):
     - `Get-ApPlatformPaths` → `@{ DataDir=(Join-Path $HOME '.autopilot'); ToolkitDir='/usr/local/lib/autopilot'; LauncherPath='/usr/local/bin/autopilot'; DefaultWorkspace=(Join-Path $HOME 'agent/repos'); TempDir=[IO.Path]::GetTempPath(); ClaudeSettingsPath=(Join-Path $HOME '.claude/settings.json'); SecretReadDenyPaths=@('~/.config/gh','~/.claude*','~/.ssh','~/Library/Keychains') }`.
-    - `Get-ApPlatformDefaults` → `@{ AgentShell=$true; AgentShellSupported=$ApAgentShellSupported; DenyCommands=@('docker','colima','limactl','launchctl','sudo'); ExtraSandboxDenyPaths=@('~/.colima/**'); RequiredTools=@('git','gh','claude','pwsh','docker','colima','rg') }` (plan decision: the defaults the core needs beyond paths). `$ApAgentShellSupported` is a constant at the top of the file, set from spike item M7.
+    - `Get-ApPlatformDefaults` → `@{ AgentShell=$true; AgentShellSupported=$ApAgentShellSupported; AgentShellTool='/usr/bin/sandbox-exec'; UseSetupToken=$ApUseSetupToken; DenyRulesHonoured=$ApDenyRulesHonoured; ModelPinning=$ApModelPinning; HelpDoc='README.md#troubleshooting-macos'; DenyCommands=@('docker','colima','limactl','launchctl','sudo'); ExtraSandboxDenyPaths=@('~/.colima/**'); RequiredTools=@('git','gh','claude','pwsh','docker','colima','rg') }` (plan decision: the defaults the core needs beyond paths). The constants sit at the top of `lib/platform/macos.ps1` and are set from the spike: `$ApAgentShellSupported` and `AgentShellTool` (M7), `$ApUseSetupToken` (M1), `$ApDenyRulesHonoured` (M5), `$ApModelPinning` (M3). Until the spike has run, every boolean constant defaults to `$false` (pre-flight F6, F7, F43, F46).
     - `Get-ApDockerContext` → `@{ Name='colima'; Socket=(Join-Path $HOME '.colima/default/docker.sock'); Env=@{ DOCKER_HOST = "unix://<Socket>" } }`. Every `docker` call passes `Env` through `-Environment`, so it never depends on the docker CLI's current context (plan decision).
 
-- [ ] **Step 1: Dev setup.** `tools/dev-setup.ps1` installs, for the current user: Pester ≥ 5.5, powershell-yaml, and PSScriptAnalyzer. Run it with `pwsh tools/dev-setup.ps1`.
+- [ ] **Step 1: Dev setup.** `tools/dev-setup.ps1` installs, for the current user: Pester ≥ 6.2 (pre-flight F1), powershell-yaml, and PSScriptAnalyzer. Run it with `pwsh tools/dev-setup.ps1`.
 - [ ] **Step 2: Write the failing tests.**
 
 ```powershell
@@ -196,13 +202,16 @@ Describe 'Invoke-ApExternal' {
   }
 }
 Describe 'Invoke-ApExternalJson' {
-  It 'throws on non-zero exit with redacted stderr' {
-    { Invoke-ApExternalJson -Name 'pwsh' -Arguments @('-NoProfile','-Command','[Console]::Error.WriteLine("bad ghp_abcdefghijklmnopqrstuvwxyz1234"); exit 1') } |
-      Should -Throw -ExpectedMessage '*[REDACTED]*'
+  It 'throws on non-zero exit with redacted stderr' -Skip {   # -Skip until Task 2 (pre-flight F1)
+    $e = { Invoke-ApExternalJson -Name 'pwsh' -Arguments @('-NoProfile','-Command','[Console]::Error.WriteLine("bad ghp_abcdefghijklmnopqrstuvwxyz1234"); exit 1') } |
+      Should -Throw -ErrorId 'ApExternalError' -ExpectedMessage '*`[REDACTED`]*' -PassThru   # brackets escaped: unescaped they are a wildcard class (pre-flight F2)
+    $e.Exception.Message | Should -Not -Match 'ghp_'
   }
 }
 # tests/paths.Tests.ps1
+BeforeAll { Import-Module "$PSScriptRoot/../Autopilot.psd1" -Force }   # pre-flight F3
 Describe 'Get-ApPaths' {
+  AfterAll { Remove-Item Env:AUTOPILOT_HOME -ErrorAction SilentlyContinue }   # pre-flight F3
   It 'honours AUTOPILOT_HOME' {
     $env:AUTOPILOT_HOME = 'TestDrive:/ap'
     (Get-ApPaths).Config | Should -Be (Join-Path 'TestDrive:/ap' 'config.yaml')
@@ -214,6 +223,7 @@ Describe 'Get-ApPaths' {
   }
 }
 # tests/platform.Tests.ps1
+BeforeAll { Import-Module "$PSScriptRoot/../Autopilot.psd1" -Force }   # pre-flight F3
 Describe 'Get-ApPlatform' {
   AfterEach { Remove-Item Env:AUTOPILOT_PLATFORM -ErrorAction SilentlyContinue }
   It 'is macos on the Mac' -Skip:(-not $IsMacOS) { Get-ApPlatform | Should -Be 'macos' }
@@ -240,8 +250,8 @@ Describe 'help' {
 ```
 
 - [ ] **Step 3: Run the tests and see them fail.** Expected: FAIL (module not found).
-- [ ] **Step 4: Implement.** `Autopilot.psm1` dot-sources `lib/*.ps1` and `lib/steps/*.ps1`, then `lib/platform/platform.ps1`, and exports `*-Ap*`. `Invoke-ApExternal` uses `System.Diagnostics.Process` with redirected streams and `ProcessStartInfo.Environment` for `-Environment`. Redaction calls `Protect-ApText` from Task 2: stub it now as an identity function, and Task 2 replaces it. `.gitignore`: `.autopilot/`, `*.log`.
-- [ ] **Step 5: Run the tests.** Expected: PASS. (The redaction test passes after Task 2. Mark it `-Pending` until then.)
+- [ ] **Step 4: Implement.** `Autopilot.psm1` dot-sources `lib/errors.ps1` first, then the other `lib/*.ps1` and `lib/steps/*.ps1` (if the folder exists), then `lib/platform/platform.ps1`. It runs `Export-ModuleMember -Function *-Ap* -Variable Ap*`, and the psd1 sets `VariablesToExport = 'Ap*'` (pre-flight F5). `Invoke-ApExternal` uses `System.Diagnostics.Process` with redirected streams and `ProcessStartInfo.Environment` for `-Environment`. `Invoke-ApInteractive` uses the same class with no redirection (pre-flight F42). Redaction calls `Protect-ApText`: put the identity stub in `lib/util.ps1` now, and Task 2 replaces it in that file (pre-flight F4). `.gitignore`: `.autopilot/`, `*.log`.
+- [ ] **Step 5: Run the tests.** Expected: PASS. (The redaction test passes after Task 2, so it carries `-Skip` until then; Pester 6 has no `-Pending`, pre-flight F1.)
 - [ ] **Step 6: Commit.** `git add -A && git commit -m "feat: module scaffold, external command wrapper, platform selection, paths"`
 
 ---
@@ -249,12 +259,13 @@ Describe 'help' {
 ### Task 2: Utilities (durations, deep merge, secret detection and redaction)
 
 **Files:**
-- Create: `lib/util.ps1`, `tests/util.Tests.ps1`
+- Create: `tests/util.Tests.ps1`
+- Modify: `lib/util.ps1` (Task 1 created it with the `Protect-ApText` stub; replace the stub, so there is only one definition), `tests/exec.Tests.ps1` (remove `-Skip` from the redaction test) (pre-flight F4)
 
 **Interfaces:**
 - Produces:
   - `ConvertFrom-ApDuration <string>` → `[TimeSpan]`. Accepts `^\d+(m|h|d)$` (`d` added for `knowledge.audit_every`); otherwise throws.
-  - `Merge-ApHashtable -Base <hashtable> -Override <hashtable>` → a new hashtable. A deep merge: arrays and scalars in Override replace those in Base.
+  - `Merge-ApHashtable -Base <IDictionary> -Override <IDictionary>` → a new ordered map. A deep merge: any `[System.Collections.IDictionary]` value (`Hashtable` or the `OrderedDictionary` that `ConvertFrom-Yaml -Ordered` returns at every level) is merged recursively; arrays and scalars in Override replace those in Base (pre-flight F10).
   - `Test-ApContainsSecret <string>` → `[bool]`.
   - `Protect-ApText <string>` → `[string]`.
 
@@ -268,15 +279,21 @@ It 'deep merges nested jobs' {
   $m.jobs.fix_ci.on | Should -BeTrue; $m.jobs.review_prs.on | Should -BeFalse
 }
 It 'replaces arrays' { (Merge-ApHashtable -Base @{a=@(1,2)} -Override @{a=@(3)}).a | Should -Be @(3) }
+It 'deep merges ordered YAML maps' {   # pre-flight F10
+  $b = ConvertFrom-Yaml "jobs:`n  fix_ci: { on: true }`n  review_prs: { on: true }`n" -Ordered
+  $o = ConvertFrom-Yaml "jobs:`n  review_prs: { on: false }`n" -Ordered
+  $m = Merge-ApHashtable -Base $b -Override $o
+  $m.jobs.fix_ci.on | Should -BeTrue; $m.jobs.review_prs.on | Should -BeFalse
+}
 It 'detects and redacts every pattern' -ForEach @(
-  'ghp_abcdefghijklmnopqrstuvwx','github_pat_11ABCDEFG0abcdefghijklmnop','sk-ant-api03-abcdefghijklmnopqrstu','Bearer abcdefghijklmnopqrstuvwxyz'
+  'ghp_abcdefghijklmnopqrstuvwx','gho_abcdefghijklmnopqrstuvwx','ghs_abcdefghijklmnopqrstuvwx','github_pat_11ABCDEFG0abcdefghijklmnop','sk-ant-api03-abcdefghijklmnopqrstu','Bearer abcdefghijklmnopqrstuvwxyz'   # gho_/ghs_ added (pre-flight F55)
 ) { Test-ApContainsSecret "x $_ y" | Should -BeTrue; Protect-ApText "x $_ y" | Should -Be 'x [REDACTED] y' }
 It 'leaves normal text alone' { Test-ApContainsSecret 'run npm test before pushing' | Should -BeFalse }
 ```
 
 - [ ] **Step 2: Run and see FAIL.**
 - [ ] **Step 3: Implement** using the patterns from Global Constraints.
-- [ ] **Step 4: Run `util` and `exec` tests → PASS.** Un-pend the Task 1 redaction test.
+- [ ] **Step 4: Run `util` and `exec` tests → PASS.** Remove `-Skip` from the Task 1 redaction test (pre-flight F1, F4).
 - [ ] **Step 5: Commit.** `feat: duration parsing, deep merge, secret redaction`
 
 ---
@@ -290,8 +307,9 @@ It 'leaves normal text alone' { Test-ApContainsSecret 'run npm test before pushi
 - Consumes: `ConvertFrom-ApDuration`, `Merge-ApHashtable`, `Test-ApContainsSecret`, `Get-ApPlatformPaths`, `Get-ApPlatformDefaults`.
 - Produces:
   - `Get-ApDefaultConfig` → a hashtable equal to the spec's config example and its `run:` section, including the `planning`, `knowledge`, `models` and `sandbox` sections and `run.parallel_lanes` / `run.reuse_lane_session`, with these exceptions: `repos` and `reviewers` are empty; `schedule.timezone` is `$null` (meaning the computer's zone); `schedule.days` is all seven days; `merge.require_label` is `'ship-it'`; `engine` is `auto`; `workspace` is `(Get-ApPlatformPaths).DefaultWorkspace`; `sandbox.agent_shell` is `auto`.
-  - `Read-ApConfig -Path <string>` → a merged hashtable. It throws `ApConfigError` on YAML parse errors, naming the line. A `workspace` that starts with `~` is expanded to `$HOME` (plan decision). `sandbox.agent_shell: auto`, at the top level or per repo, is resolved to `(Get-ApPlatformDefaults).AgentShell -and (Get-ApPlatformDefaults).AgentShellSupported`; `true` and `false` are kept.
-  - `Get-ApRepoConfig -Config <hashtable> -Repo <string>` → the effective hashtable for one repo. Per-repo `jobs`, `merge` and `allow_public` are merged over the top level.
+  - `Read-ApConfig -Path <string>` → a merged hashtable. It throws `ApConfigError` on YAML parse errors, naming the line. A `workspace` that starts with `~` is expanded to `$HOME` (plan decision). `sandbox.agent_shell: auto` (top level only; pre-flight F35) is resolved to `(Get-ApPlatformDefaults).AgentShell -and (Get-ApPlatformDefaults).AgentShellSupported`; `true` and `false` are kept.
+  - `Get-ApRepoConfig -Config <hashtable> -Repo <string>` → the effective hashtable for one repo. Per-repo `jobs`, `merge`, `allow_public` and `sandbox` are deep-merged over the top level (spec, "Per-repo overrides"; pre-flight F9). `planning` is top-level only.
+  - `$ApMaxParallelLanes` (constant in `lib/config.ps1`): `1` until spike item M3 passes (pre-flight F5, F7).
   - `Test-ApConfig -Config <hashtable>` → an array of `@{ Level='error'|'warning'; Path=<string>; Message=<string> }`. Offline rules only (the online checks are Task 10).
 
 - [ ] **Step 1: Write the failing tests.** Each spec validation rule gets one fixture and one `It`, asserting the error `Path`:
@@ -316,7 +334,8 @@ It 'leaves normal text alone' { Test-ApContainsSecret 'run npm test before pushi
   - `sandbox.memory: 4gb` → `sandbox.memory` (Docker syntax: `^\d+[kmg]?$`); `sandbox.cpus: 0` → `sandbox.cpus`
   - `sandbox.test: ""` with `image: auto` → a **warning** on `sandbox.test`
   - `sandbox.agent_shell: true` while `(Get-ApPlatformDefaults).AgentShellSupported` is false (mock it) → `sandbox.agent_shell`
-  - `sandbox.agent_shell: maybe` → `sandbox.agent_shell`; `sandbox.agent_shell: auto` → resolves to `$true` on macOS when supported
+  - `sandbox.agent_shell: maybe` → `sandbox.agent_shell`; `sandbox.agent_shell: auto` → resolves to `$true` on macOS when supported (mock `AgentShellSupported` true)
+  - a per-repo `sandbox.agent_shell` → `repos[i].sandbox.agent_shell` (it controls one user-level Claude settings block, so it is top-level only; pre-flight F35)
   - `engine: cloudroom` → `engine` (only `auto` is valid)
   - `workspace: ~/repos` → loads as `$HOME/repos`; no `workspace` key → `(Get-ApPlatformPaths).DefaultWorkspace`
   - a per-repo `sandbox` override deep-merges over the top level (add it to the `override.yaml` fixture)
@@ -372,7 +391,7 @@ It 'per-repo override wins' {
 - [ ] **Step 1: Write the failing tests.**
 
 ```powershell
-It 'every 15m in window on weekdays' { ConvertTo-ApCron @{ every='15m'; between='08:00-20:00'; days=@('mon','tue','wed','thu','fri'); at=@() } | Should -Be @('*/15 8-19 * * 1,2,3,4,5') }
+It 'every 15m in window on weekdays' { ConvertTo-ApCron @{ every='15m'; between='08:00-20:00'; days=@('mon','tue','wed','thu','fri'); at=@() } | Should -Be @('*/15 8-19 * * 1-5') }   # spec form (pre-flight F8)
 It 'every 2h all day every day'     { ConvertTo-ApCron @{ every='2h'; between=$null; days=@('mon','tue','wed','thu','fri','sat','sun'); at=@() } | Should -Be @('0 */2 * * *') }
 It 'at times group by minute'       { ConvertTo-ApCron @{ every=$null; at=@('07:00','22:30','13:00'); days=@('sat','sun') } | Should -Be @('0 7,13 * * 0,6','30 22 * * 0,6') }
 It 'pause uses schedule timezone' {   # Review Focus 4
@@ -403,7 +422,7 @@ It 'gap to next at-time' { Get-ApNextRunGap @{ timezone='UTC'; every=$null; at=@
 ```
 
 - [ ] **Step 2: Run and see FAIL.**
-- [ ] **Step 3: Implement.** Cron day-of-week numbering: `sun=0`. A `$null` timezone means the local zone. The gap is calculated by stepping minute by minute over at most 8 days through the expanded schedule, in that timezone.
+- [ ] **Step 3: Implement.** Cron day-of-week numbering: `sun=0`. Consecutive days are collapsed into a range (`1-5`); the rest stay a list (`0,6`) (pre-flight F8). A `$null` timezone means the local zone. The gap is calculated by stepping minute by minute over at most 8 days through the expanded schedule, in that timezone.
 - [ ] **Step 4: Run → PASS.**
 - [ ] **Step 5: Commit.** `feat: schedule to cron and calendar slots, pause dates, window, next run gap`
 
@@ -416,13 +435,13 @@ It 'gap to next at-time' { Get-ApNextRunGap @{ timezone='UTC'; every=$null; at=@
 
 **Interfaces:**
 - Consumes: `Invoke-ApExternalJson`.
-- Produces: `Get-ApRepoSnapshot -Repo <string> -RepoConfig <hashtable> -Now <DateTimeOffset>` → a snapshot hashtable with exactly this shape, used by Tasks 6 and 7:
+- Produces: `Get-ApRepoSnapshot -Repo <string> -RepoConfig <hashtable> -Now <DateTimeOffset> -Since <DateTimeOffset>` → a snapshot hashtable with exactly this shape, used by Tasks 6 and 7. `-Since` is the cut-off for `MergedSince`: the caller passes `state.lastAudit[repo]`, or `Now - knowledge.audit_every` when there is none (pre-flight F13).
 
 ```text
-@{ Repo; Visibility; HasWorkflows:[bool];
+@{ Repo; Visibility; DefaultBranch; HasWorkflows:[bool];     # DefaultBranch added (pre-flight F12)
    PullRequests = @( @{ Number; Title; Body; Author; BaseRef; HeadRef; IsDraft; IsCrossRepository;
        Labels:[string[]]; CreatedAt; UpdatedAt; BehindBy:[int];
-       Checks = @( @{ Name; Conclusion } )            # SUCCESS|FAILURE|ERROR|CANCELLED|PENDING|...
+       Checks = @( @{ Name; Conclusion; DetailsUrl } )  # SUCCESS|FAILURE|ERROR|CANCELLED|PENDING|...; DetailsUrl gives the Actions run id (pre-flight F16)
        Commits = @( @{ Oid; Date; IsAgent:[bool] } )   # IsAgent = message has 'Autopilot-Run:' trailer
        Comments = @( @{ Author; Body; CreatedAt; Kind='comment'|'review'|'inline'; IsAgentNote; IsAgentReview; IsSummary } )
        Files = @( @{ Path; Additions; Deletions } ); LinkedIssues:[int[]] } )
@@ -430,30 +449,34 @@ It 'gap to next at-time' { Get-ApNextRunGap @{ timezone='UTC'; every=$null; at=@
    # added 2026-12-04
    RegistryText:[string|null]                       # features.yaml on the default branch; $null when missing
    RepoFiles:[string[]]                             # every path on the default branch (for plan validation)
-   StoryPrs = @( @{ Number; Issue; StoryId; State='open'|'merged'|'closed'; IsDraft; HeadRef; Files:[string[]] } )  # PRs with an Autopilot-Story line, open or merged in the last 90 days
-   MergedSince = @( @{ Number; HeadRef; MergedAt } ) }   # PRs merged since state.lastAudit[repo] (or the last audit_every)
+   StoryPrs = @( @{ Number; Issue; StoryId; State='open'|'merged'|'closed'; IsDraft; HeadRef; Files:[string[]] } )  # every PR with an Autopilot-Story line for an open agent:planned issue, any age (pre-flight F15)
+   MergedSince = @( @{ Number; HeadRef; MergedAt } ) }   # PRs merged since -Since
 ```
 
-In each PR's mapped `Comments`, a note's marker attributes are parsed into `NoteAttrs` (a hashtable, e.g. `@{ story='s1'; result='failed' }`).
+In **every** mapped `Comments` list, on PRs and on issues alike, a note's marker attributes are parsed into `NoteAttrs` (a hashtable, e.g. `@{ story='s1'; result='failed' }` or `@{ plan='invalid' }`), and `IsAgentNote` / `IsSummary` are set (pre-flight F11).
 
 - Data sources:
-  - `gh repo view <repo> --json visibility`
+  - `gh repo view <repo> --json visibility,defaultBranchRef` (pre-flight F12)
   - `gh api repos/<repo>/contents/.github/workflows` (404 → `HasWorkflows=$false`; any other error throws)
-  - `gh pr list --repo <repo> --state open --limit 200 --json number`, then for each PR: `gh pr view <n> --repo <repo> --json number,title,body,author,baseRefName,headRefName,isDraft,isCrossRepository,labels,createdAt,updatedAt,statusCheckRollup,commits,comments,reviews,files,closingIssuesReferences`
-  - `gh api repos/<repo>/pulls/<n>/comments` (inline comments)
+  - `gh pr list --repo <repo> --state open --limit 200 --json number,baseRefName` (pre-flight F14), then for each PR: `gh pr view <n> --repo <repo> --json number,title,body,author,baseRefName,headRefName,isDraft,isCrossRepository,labels,createdAt,updatedAt,statusCheckRollup,commits,comments,reviews,files,closingIssuesReferences`
+  - `gh api --paginate --slurp repos/<repo>/pulls/<n>/comments` (inline comments; all pages, pre-flight F64)
   - `gh api repos/<repo>/compare/<base>...<head>` → `.behind_by` (cross-repo PRs: use `owner:branch`)
   - `gh issue list --repo <repo> --state open --label <issues_to_prs.label> --limit 200 --json number,title,body,author,labels,createdAt,updatedAt,comments`
   - `gh api repos/<repo>/contents/<knowledge.registry>` → base64-decoded text (404 → `$null`)
-  - `gh api "repos/<repo>/git/trees/<default>?recursive=1"` → `RepoFiles` (blobs only; if `truncated` is true, throw `ApExternalError`, because a partial file list would wrongly reject valid plans)
-  - `gh pr list --repo <repo> --state all --search "Autopilot-Story in:body updated:>=<now-90d>" --limit 200 --json number,state,isDraft,headRefName,body,files` → `StoryPrs`
-  - `gh pr list --repo <repo> --state merged --search "merged:>=<since>" --limit 200 --json number,headRefName,mergedAt` → `MergedSince`
+  - `gh api "repos/<repo>/git/trees/<DefaultBranch>?recursive=1"` → `RepoFiles` (blobs only; if `truncated` is true, throw `ApExternalError`, because a partial file list would wrongly reject valid plans)
+  - for each open issue labeled `agent:planned`: `gh pr list --repo <repo> --state all --search "\"Autopilot-Story: #<n>/\" in:body" --limit 200 --json number,state,isDraft,headRefName,body,files` → `StoryPrs`. No date filter: an old merged story PR must still count as merged (pre-flight F15)
+  - `gh pr list --repo <repo> --state merged --search "merged:>=<Since>" --limit 200 --json number,headRefName,mergedAt` → `MergedSince`
 
 - [ ] **Step 1: Write the failing tests.** Mock `Invoke-ApExternal -ModuleName Autopilot` to return the fixtures. Assert:
   - the mapped fields for one PR fixture: `BehindBy`, `IsAgent` true for the commit with the trailer, `IsAgentNote` true for a comment starting with the marker, a review starting with `<!-- autopilot:review -->` mapped to `IsAgentReview`, and `LinkedIssues = @(7)`;
   - a 404 on the workflows path → `HasWorkflows` false;
   - a 404 on `features.yaml` → `RegistryText` is `$null`; a truncated tree → throws;
   - a PR body with `Autopilot-Story: #7/s2` → a `StoryPrs` entry with `Issue=7`, `StoryId='s2'`;
-  - a note `<!-- autopilot:note story=s1 result=failed -->` → `NoteAttrs.result -eq 'failed'`;
+  - a note `<!-- autopilot:note story=s1 result=failed -->` → `NoteAttrs.result -eq 'failed'`, both in a PR comment and in an **issue** comment (pre-flight F11);
+  - `DefaultBranch` comes from `defaultBranchRef`, and the tree call uses it (pre-flight F12);
+  - a PR whose `baseRefName` is outside `pr_scope.base_branches` gets no `gh pr view` call (pre-flight F14);
+  - a story PR merged 200 days ago still appears in `StoryPrs` as `merged` (pre-flight F15);
+  - `MergedSince` uses the `-Since` value in its search (pre-flight F13);
   - **Review Focus 1:** a mocked `gh pr list` exit 1 → `Get-ApRepoSnapshot` throws `ApExternalError`.
 - [ ] **Step 2: Run and see FAIL.**
 - [ ] **Step 3: Implement `Get-ApRepoSnapshot`.** Filter out PRs not targeting `pr_scope.base_branches` before running `pr view`, to save calls.
@@ -475,7 +498,7 @@ In each PR's mapped `Comments`, a note's marker attributes are parsed into `Note
   - `Test-ApPlan -Plan <hashtable> -Registry <hashtable> -RepoFiles <string[]> -MaxStories <int>` → error array, with paths like `stories[1].touch[0]`. Rules from the spec:
     - ids are unique and match `^s\d+$`;
     - `depends_on` only names ids in the plan and has no cycles (DFS);
-    - every literal `touch` path exists in `RepoFiles`, **or its parent folder does** (a new file);
+    - every literal `touch` path exists in `RepoFiles`, **or its parent folder does** (a new file). The repo root always exists, so a new root-level file such as `autopilot-test.md` (Task 19) is valid (pre-flight F57);
     - every glob's static prefix is an existing folder;
     - every `features` id is in the registry;
     - the story count is at most `MaxStories`.
@@ -496,11 +519,15 @@ It 'overlap' -ForEach @(
   @{ a='src/billing/*.ts';b='src/billing/cur/x.ts';   o=$false }
   @{ a='src/billing/**';  b='src/bill*/y.ts';         o=$true  }   # prefixes src/billing/ vs src/bill → overlap
   @{ a='src/ui/**';       b='src/billing/**';         o=$false }
+  @{ a='**/*.test.*';     b='a.test.ts';              o=$true  }   # ** matches zero folders (pre-flight F56)
+  @{ a='**/__tests__/**'; b='__tests__/x.ts';         o=$true  }   # pre-flight F56
 ) { Test-ApPathOverlap $a $b | Should -Be $o; Test-ApPathOverlap $b $a | Should -Be $o }
 ```
 
+  - A plan whose story touches `autopilot-test.md` (not in `RepoFiles`; parent = the repo root) → no errors (pre-flight F57).
+
 - [ ] **Step 2: Run and see FAIL.**
-- [ ] **Step 3: Implement.** Convert globs to regexes (`**` → `.*`, `*` → `[^/]*`, everything else escaped).
+- [ ] **Step 3: Implement.** Convert globs to regexes: `**/` → `(?:.*/)?`, a trailing `/**` → `(?:/.*)?`, any other `**` → `.*`, `*` → `[^/]*`, everything else escaped (pre-flight F56).
 - [ ] **Step 4: Run → PASS.**
 - [ ] **Step 5: Commit.** `feat: plan and registry parsing, validation, path overlap`
 
@@ -514,7 +541,7 @@ It 'overlap' -ForEach @(
 **Interfaces:**
 - Consumes: `Get-ApPlanFromComments`, `Test-ApPathOverlap`, the snapshot (Task 5).
 - Produces:
-  - `Get-ApInFlight -Snapshot <hashtable>` → `@(@{ Repo; Issue; StoryId; Touch:[string[]]; Why='open-pr'|'working' })`. A story is in flight when its `StoryPrs` entry is `open`, or when its issue carries `agent:working` for that story. The touch set is the plan's `touch`, plus every `widen=` path from notes for that story, plus the PR's actual `Files`.
+  - `Get-ApInFlight -Snapshot <hashtable>` → `@(@{ Repo; Issue; StoryId; Touch:[string[]]; Why='open-pr'|'working' })`. A story is in flight when its `StoryPrs` entry is `open`, or when its issue carries `agent:working`. Labels are per issue, so the rule is conservative: while an issue carries `agent:working`, **every** story of it with no merged `StoryPrs` entry counts as in flight (`Why='working'`) and is not a candidate (pre-flight F17). The touch set is the plan's `touch`, plus every `widen=` path from notes for that story, plus the PR's actual `Files`.
   - `Select-ApRunnableStories -Config <hashtable> -Snapshots <hashtable[]> -Now <DateTimeOffset>` → `@{ Runnable=@(<story item>); Waiting=@(@{ Repo; Issue; StoryId; Reason='lane'|'deps'|'approval'|'failed-twice'; BlockedBy }) }`.
     - Candidates: stories from valid plans on open issues labeled `agent:planned`, with no `StoryPrs` entry (open or merged), and not `failed-twice`.
     - Deps: every `DependsOn` story has a **merged** `StoryPrs` entry.
@@ -531,6 +558,7 @@ It 'overlap' -ForEach @(
   - Approval required and missing → `approval`.
   - One failure → `Model` is the escalation model; two failures → `failed-twice`.
   - A `widen=` note extends the in-flight touch set.
+  - An issue labeled `agent:working` → all its stories without a merged PR are in flight and none is runnable (pre-flight F17).
   - **Review Focus 7:** a 20-story fixture → every pair in `Runnable` returns `Test-ApPathOverlap` false, and none overlaps the in-flight set.
 - [ ] **Step 2: Run and see FAIL.**
 - [ ] **Step 3: Implement.**
@@ -547,7 +575,7 @@ It 'overlap' -ForEach @(
 **Interfaces:**
 - Consumes: the snapshot shape from Task 5, `Get-ApRepoConfig`, `Test-ApPaused`, `ConvertFrom-ApDuration`, `Get-ApPlanFromComments`, `Read-ApRegistry`, `Test-ApPlan`, `Select-ApRunnableStories`.
 - Produces:
-  - `$ApJobOrder` (Global Constraints).
+  - `$ApJobOrder` (Global Constraints), defined in `lib/queue.ps1` and exported (pre-flight F5).
   - `Build-ApQueue -Config <hashtable> -Snapshots <hashtable[]> -State <hashtable> -Now <DateTimeOffset> -Phase 'plan'|'work'` → an ordered array of items: `@{ Repo; Number; Kind='pr'|'issue'|'story'; Jobs:[string[]]; StoryId:[string|null]; Model; PlanErrors:[array]; Stale:[bool]; CreatedAt }`. At most `run.max_tasks` items. Empty when paused.
   - Every item gets `Model`: `models.planner` for `plan_issue`, `models.reviewer` for a PR whose only job is `review_prs`, `models.knowledge` for `audit_knowledge`, Task 5B's value for stories, and `models.implementer` otherwise.
 
@@ -610,13 +638,16 @@ It 'caps at max_tasks' { (Build-ApQueue $cfgMax2 @($snapMany) $state $now -Phase
 ### Task 7: Brief files and the `autopilot queue` command
 
 **Files:**
-- Create: `lib/brief.ps1`, `lib/cmd-queue.ps1`, `tests/brief.Tests.ps1`, `tests/cmd-queue.Tests.ps1`, `tests/golden/brief-*.md`
+- Create: `lib/brief.ps1`, `lib/cmd-queue.ps1`, `lib/worktree.ps1` (the two pure functions below; Task 7B extends the file; pre-flight F18), `lib/state.ps1` (pre-flight F22), `tests/brief.Tests.ps1`, `tests/cmd-queue.Tests.ps1`, `tests/worktree.Tests.ps1`, `tests/state.Tests.ps1`, `tests/golden/brief-*.md`
 
 **Interfaces:**
-- Consumes: `Build-ApQueue`, `Get-ApRepoSnapshot`, `Read-ApConfig`, `Get-ApPaths`, `Invoke-ApExternal`.
+- Consumes: `Build-ApQueue`, `Get-ApRepoSnapshot` (with `-Since`, from `state.lastAudit[repo]` or `Now - knowledge.audit_every`), `Read-ApConfig`, `Get-ApPaths`, `Invoke-ApExternal`, `ConvertFrom-ApDuration`.
 - Produces:
-  - `ConvertTo-ApBrief -Item <hashtable> -Snapshot <hashtable> -CiLog <string> -WorkspacePath <string>` → markdown.
-  - `Invoke-ApQueueCommand [-Json] [-Phase plan|work] -Now <DateTimeOffset>` → exit code. The phase defaults to `work`. It writes briefs to `Runs/<run-id>/<owner>__<repo>#<n>[-<story>].md`. `run-id` = `yyyyMMdd-HHmmss` in the schedule timezone; the plan phase creates it and the work phase reuses it via `Runs/current`. It prints JSON `{ runId, phase, items:[{index, repo, number, kind, storyId, jobs, model, stale, brief, worktree}] }`, and writes the same JSON to `Runs/<run-id>/queue-<phase>.json`. `index` is unique within a run: the plan phase numbers from 1, and the work phase continues after the plan phase's highest index (plan decision), so an item id never names two items. Tasks 7B and 7C resolve `--item <run-id>/<index>` from those files, so the agent never passes paths. `worktree` is `Get-ApWorktreePath` for the item, which `autopilot worktree prepare` will create.
+  - `Read-ApState` → the state hashtable from `(Get-ApPaths).State`, with defaults when the file is missing: `@{ logIssues=@{}; managedDenyRules=@(); managedAgentFiles=@(); lastAudit=@{}; schedule=$null; skippedSteps=@() }`. `Save-ApState -State <hashtable>` writes it as JSON. Task 14 adds fields; Task 14A adds the run fields (pre-flight F22).
+  - `Get-ApWorktreePath -Workspace <string> -Repo <string> -Branch <string>` → `<workspace>/<owner>__<repo>/.wt/<branch with / and \ replaced by ->`, built with `Join-Path`. Pure. It throws on `..`, absolute or empty branch names. For a detached item the caller passes the folder name `_detached-<run-id>-<n>` as `-Branch` (pre-flight F18, F19).
+  - `Get-ApItemBranch -Item <hashtable> -Config <hashtable> -RunId <string>` → a story: `<branch_prefix>issue-<n>-<id>`; a PR: its head ref; a plan or audit item: `_detached-<run-id>-<n>` (a folder name, not a branch: the worktree is detached on the default branch) (pre-flight F18, F19).
+  - `ConvertTo-ApBrief -Item <hashtable> -Snapshot <hashtable> -CiLog <string> -WorkspacePath <string>` → markdown. The command fetches `CiLog` with `gh run view <run-id> --log-failed`, taking the run id from the failing check's `DetailsUrl` (pre-flight F16).
+  - `Invoke-ApQueueCommand [-Json] [-Phase plan|work] -Now <DateTimeOffset>` → exit code. The phase defaults to `work`. It writes briefs to `Runs/<run-id>/<owner>__<repo>#<n>[-<story>].md`. `run-id` = `yyyyMMdd-HHmmss` in the schedule timezone; `autopilot lock acquire` (Task 8) creates it and writes `Runs/current`, and both phases reuse it. If `Runs/current` is missing (a manual run without the lock), the queue command creates it the same way (pre-flight F59). It prints JSON `{ runId, phase, items:[{index, repo, number, kind, storyId, jobs, model, stale, brief, worktree}] }`, and writes the same JSON to `Runs/<run-id>/queue-<phase>.json`. `index` is unique within a run: the plan phase numbers from 1, and the work phase continues after the plan phase's highest index (plan decision), so an item id never names two items. Tasks 7B and 7C resolve `--item <run-id>/<index>` from those files, so the agent never passes paths. `worktree` is `Get-ApWorktreePath -Branch (Get-ApItemBranch ...)` for the item (both above), which `autopilot worktree prepare` (Task 7B) will create. The JSON is written with `ConvertTo-Json -Depth 10 -Compress` (pre-flight F58).
 - Brief sections, in this order. Section order never varies, and absent sections are omitted. The brief is the **last** thing in a worker's prompt, so everything before it stays cacheable.
   1. `# <repo>#<n>: <title>` (story: `# <repo>#<n>/<story-id>: <story title>`)
   2. `## Jobs` (and `Model: <model>`)
@@ -640,7 +671,11 @@ It 'caps at max_tasks' { (Build-ApQueue $cfgMax2 @($snapMany) $state $now -Phase
   - A story brief lists only the cards of its features.
   - Two renders of the same item are byte-identical.
   - A brief containing a token in a comment comes out redacted.
-  - `Invoke-ApQueueCommand -Json` with a mocked empty queue prints `"items":[]` and returns 0.
+  - `Invoke-ApQueueCommand -Json` with a mocked empty queue returns 0, and its stdout parsed with `ConvertFrom-Json` has `items.Count -eq 0` (assert on parsed JSON, not on the string; pre-flight F58).
+  - With `Runs/current` present, both phases reuse its run id; with it missing, the command creates one (pre-flight F59).
+  - `Get-ApWorktreePath`: `agent/issue-12-s1` → `.../owner__repo/.wt/agent-issue-12-s1`; `..`, an absolute path or an empty branch throws; a plan item gets `.wt/_detached-<run-id>-<n>` (pre-flight F18, F19).
+  - `Read-ApState` with no file → the defaults; `Save-ApState` then `Read-ApState` round-trips `lastAudit` (pre-flight F22).
+  - A failing check with `DetailsUrl` `.../actions/runs/123/job/4` → `gh run view 123 --log-failed` (pre-flight F16).
   - **Review Focus 1:** when `Get-ApRepoSnapshot` throws, the command returns **2**, writes to stderr, and writes **nothing** to stdout.
 - [ ] **Step 2: Run and see FAIL.**
 - [ ] **Step 3: Implement.** Wire `queue` into `Invoke-ApCli`.
@@ -652,7 +687,7 @@ It 'caps at max_tasks' { (Build-ApQueue $cfgMax2 @($snapMany) $state $now -Phase
 ### Task 7A: `autopilot plan validate`, `autopilot scope`, `autopilot sweep`
 
 **Files:**
-- Create: `lib/scope.ps1`, `lib/cmd-plan.ps1`, `lib/cmd-scope.ps1`, `lib/cmd-sweep.ps1`, `tests/scope.Tests.ps1`, `tests/cmd-scope.Tests.ps1`, `tests/cmd-sweep.Tests.ps1`
+- Create: `lib/scope.ps1`, `lib/cmd-plan.ps1`, `lib/cmd-scope.ps1`, `lib/cmd-sweep.ps1`, `tests/scope.Tests.ps1`, `tests/cmd-plan.Tests.ps1` (pre-flight F61), `tests/cmd-scope.Tests.ps1`, `tests/cmd-sweep.Tests.ps1`
 
 **Interfaces:**
 - Consumes: Tasks 5, 5A, 5B, `Invoke-ApExternal(Json)`.
@@ -665,7 +700,7 @@ It 'caps at max_tasks' { (Build-ApQueue $cfgMax2 @($snapMany) $state $now -Phase
     - `ok` → exit 0, nothing posted;
     - `widen` → posts the note `<!-- autopilot:note story=<id> widen=<paths> -->`, exit 0;
     - `clash` → runs `gh pr ready --undo <n>`, adds `agent:replan` to the issue, posts a note naming the clashing story, exit **4**.
-  - `autopilot sweep [--repo <r>]` (deterministic, run at the end of every run). For each open issue labeled `agent:planned` whose valid plan's stories **all** have merged `StoryPrs`, it comments "All stories merged: #a, #b", removes `agent:planned`, and closes the issue. It also removes `agent:replan` from issues whose newest plan comment is newer than that label's event. Finally it calls `Remove-ApWorktrees` (Task 7B) for worktrees of merged or closed PRs and those idle for more than 7 days. Exit 0.
+  - `autopilot sweep [--repo <r>]` (deterministic, run at the end of every run). For each open issue labeled `agent:planned` whose valid plan's stories **all** have merged `StoryPrs`, it comments "All stories merged: #a, #b", removes `agent:planned`, and closes the issue. It does **not** touch `agent:replan`; the planner removes that label when it posts the new plan (Task 9; pre-flight F21). It closes (`gh pr close <n>`, with a note) every **draft** story PR whose issue has a plan comment newer than the PR and whose newest plan no longer has that story id, or has it with a different `touch`, so a re-planned story stops holding its lane (pre-flight F60). Exit 0. (Task 7B adds the worktree clean-up to this command; pre-flight F20.)
 
 - [ ] **Step 1: Write the failing tests.**
   - `Test-ApScope`:
@@ -674,10 +709,13 @@ It 'caps at max_tasks' { (Build-ApQueue $cfgMax2 @($snapMany) $state $now -Phase
     - a free outside file → widen;
     - an outside file overlapping another story's in-flight glob → clash (Review Focus 8).
   - `cmd-scope` with a mocked `gh`: clash → the exact `gh pr ready --undo` and label calls, exit 4; widen → one note with the marker attributes.
+  - `cmd-plan` (pre-flight F61): a valid plan file → exit 0, nothing printed on stderr; an invalid one → exit 1, with each error's path printed.
   - `cmd-sweep`:
     - 2 of 2 stories merged → close;
     - 1 of 2 → untouched;
-    - an invalid plan → untouched.
+    - an invalid plan → untouched;
+    - a draft story PR for `s2`, and a newer plan without `s2` → `gh pr close` on that PR; the same draft with `s2` unchanged in the newer plan → untouched (pre-flight F60);
+    - no `gh issue edit --remove-label agent:replan` call is ever made (pre-flight F21).
 - [ ] **Step 2: FAIL → Step 3: implement** (wire `plan`, `scope` and `sweep` into `Invoke-ApCli`) **→ Step 4: PASS.**
 - [ ] **Step 5: Commit.** `feat: plan validate, scope check, sweep commands`
 
@@ -686,32 +724,33 @@ It 'caps at max_tasks' { (Build-ApQueue $cfgMax2 @($snapMany) $state $now -Phase
 ### Task 7B: Worktrees, one checkout per work item
 
 **Files:**
-- Create: `lib/worktree.ps1`, `lib/cmd-worktree.ps1`, `tests/worktree.Tests.ps1`
+- Create: `lib/cmd-worktree.ps1`
+- Modify: `lib/worktree.ps1` and `tests/worktree.Tests.ps1` (Task 7 created them with `Get-ApWorktreePath` and `Get-ApItemBranch`; pre-flight F18), `lib/cmd-sweep.ps1` and `tests/cmd-sweep.Tests.ps1` (add the worktree clean-up to `autopilot sweep`; pre-flight F20)
 
 **Interfaces:**
-- Consumes: `Get-ApPaths`, `Invoke-ApExternal`, the run's queue JSON (`Runs/<run-id>/queue-<phase>.json`, which Task 7 writes; `--item <run-id>/<index>` looks in `queue-work.json`, then `queue-plan.json`).
+- Consumes: `Get-ApPaths`, `Invoke-ApExternal`, `Get-ApWorktreePath` and `Get-ApItemBranch` (Task 7), `Get-ApDockerContext`, the run's queue JSON (`Runs/<run-id>/queue-<phase>.json`, which Task 7 writes; `--item <run-id>/<index>` looks in `queue-work.json`, then `queue-plan.json`).
 - Produces:
-  - `Get-ApWorktreePath -Workspace <string> -Repo <string> -Branch <string>` → `<workspace>/<owner>__<repo>/.wt/<branch with / and \ replaced by ->`, built with `Join-Path`. Pure. It throws on `..`, absolute or empty branch names.
-  - `Get-ApItemBranch -Item <hashtable> -Config <hashtable>` → a story: `<branch_prefix>issue-<n>-<id>`; a PR: its head ref; a plan or audit item: `$null` (detached on the default branch, folder `_detached-<run-id>-<n>`).
   - `autopilot worktree prepare --item <run-id>/<index>` → prints the path. In the main clone it runs `git fetch --prune`, then one of:
     - `git worktree add -b <branch> <path> origin/<default>` for a new story;
-    - `git worktree add <path> <branch>` for a PR;
-    - `git worktree add --detach <path> origin/<default>` for a plan or audit item.
-    An existing worktree for the branch is reused after `git -C <path> reset --hard origin/<branch>`, but only if it has **no** uncommitted changes. Otherwise it fails with exit 5, and the run lead marks the item `agent:failed` with a note.
-  - `Resolve-ApItemWorktree -RunId -Index` → the path. Used by Task 7C. It verifies the resolved real path is under `<workspace>` (resolving junctions and symlinks).
+    - `git worktree add <path> <branch>` for a PR from the same repo;
+    - for a fork PR (`IsCrossRepository`), whose head isn't on `origin`: `git fetch origin pull/<n>/head`, then `git worktree add --detach <path> FETCH_HEAD` (pre-flight F25);
+    - `git worktree add --detach <path> origin/<default>` for a plan or audit item (folder `_detached-<run-id>-<n>`, from `Get-ApItemBranch`; pre-flight F19).
+    An existing worktree for the branch is reused, but only if it has **no** uncommitted changes. It is then reset with `git -C <path> reset --hard origin/<branch>` when `origin/<branch>` exists (`git rev-parse --verify --quiet origin/<branch>`); a story branch that was never pushed is kept as it is (pre-flight F26). A dirty worktree fails with exit 5, and the run lead marks the item `agent:failed` with a note.
+  - `Resolve-ApItemWorktree -RunId -Index` → the path. Used by Task 7C. It resolves **both** `<workspace>` and the worktree path to real paths with `/bin/realpath` (via `Invoke-ApExternal`; present on macOS 13+), or by resolving each path component on other OSes, and verifies the second is under the first. On macOS, `/var` and `/tmp` are symlinks, and TestDrive and `TMPDIR` live under them (pre-flight F27).
   - `Remove-ApWorktrees -Snapshot <hashtable> -Now <DateTimeOffset>` → removes, with `git worktree remove --force` and then `git worktree prune`:
     - worktrees whose branch's PR is merged or closed;
     - detached ones older than 1 day;
     - any untouched for more than 7 days.
-    It also runs `docker rm -f` on containers labeled `autopilot.item=<that item>`, with `-Environment (Get-ApDockerContext).Env`.
+    It also removes that worktree's containers: `docker ps -aq --filter label=autopilot.worktree=<worktree folder name>`, then `docker rm -f <ids>` (when there are any), both with `-Environment (Get-ApDockerContext).Env`. Task 7C puts that label on every container (pre-flight F24).
+  - `autopilot sweep` (Task 7A) now ends by calling `Remove-ApWorktrees` for each repo's snapshot (pre-flight F20).
 
 - [ ] **Step 1: Write the failing tests** with mocked `git`:
-  - path naming (`agent/issue-12-s1` → `.../.wt/agent-issue-12-s1`);
-  - `..` is refused;
-  - new story, PR and detached commands are exact;
+  - new story, PR, fork PR (`fetch origin pull/<n>/head` + `--detach ... FETCH_HEAD`) and detached commands are exact (pre-flight F25);
   - a dirty existing worktree → exit 5, and no reset;
-  - a resolved path outside the workspace → throws;
-  - sweep removes merged ones and keeps open ones.
+  - a clean reused story worktree with no `origin/<branch>` → no reset call (pre-flight F26);
+  - a resolved path outside the workspace → throws; a workspace inside `TestDrive:` (under the `/var` symlink on macOS) with a worktree inside it → accepted (pre-flight F27);
+  - sweep removes merged ones and keeps open ones, and removes the containers found by `docker ps -aq --filter label=autopilot.worktree=<folder>` (pre-flight F24);
+  - `autopilot sweep` calls `Remove-ApWorktrees` (pre-flight F20).
 - [ ] **Step 2: FAIL → Step 3: implement** (wire `worktree` into `Invoke-ApCli`) **→ Step 4: PASS.**
 - [ ] **Step 5: Commit.** `feat: per-item git worktrees`
 
@@ -720,33 +759,37 @@ It 'caps at max_tasks' { (Build-ApQueue $cfgMax2 @($snapMany) $state $now -Phase
 ### Task 7C: `autopilot sandbox` (Docker builds and tests; the host behaviour needs Task 0 item M6)
 
 **Files:**
-- Create: `lib/sandbox.ps1`, `lib/cmd-sandbox.ps1`, `tests/sandbox.Tests.ps1`, `tests/golden/sandbox-args-*.txt`
+- Create: `lib/sandbox.ps1`, `lib/cmd-sandbox.ps1`, `tests/sandbox.Tests.ps1`, `tests/exec-streaming.Tests.ps1`, `tests/golden/sandbox-args-*.txt`
+- Modify: `lib/exec.ps1` (add `Invoke-ApExternalStreaming`, moved here from Task 14A so the timeout, kill and redacted-log logic exists once; pre-flight F28)
 
 **Interfaces:**
 - Consumes: `Get-ApRepoConfig`, `Resolve-ApItemWorktree`, `Protect-ApText`, `Invoke-ApExternal`, `Get-ApDockerContext` (Task 1).
 - Produces:
-  - `Get-ApSandboxSource -WorktreePath` → `@{ Kind='dockerfile'|'devcontainer'|'none'; Path }`. It prefers `.autopilot/Dockerfile`. A `.devcontainer/devcontainer.json` with `image` uses that image; with `build.dockerfile` it uses that Dockerfile. Anything else (features, compose) → `none`, with a reason.
-  - `Get-ApSandboxImageTag -Repo -WorktreePath` → `autopilot/<owner>__<repo>:<first 12 hex of SHA-256 over the Dockerfile + every lockfile present>`. Lockfiles: package-lock.json, pnpm-lock.yaml, yarn.lock, poetry.lock, requirements*.txt, Cargo.lock, go.sum, Gemfile.lock.
+  - `Invoke-ApExternalStreaming -Name <string> -Arguments <string[]> [-WorkingDirectory <string>] [-Environment <hashtable>] -Timeout <TimeSpan> -LogPath <string> [-TailLines <int>]` → `@{ ExitCode:int; TimedOut:[bool] }` (in `lib/exec.ps1`). Every stdout and stderr line goes through `Protect-ApText`, then is appended to `LogPath`. Without `-TailLines`, each line is also written to the console; with it, only the last `TailLines` lines are printed at the end. On timeout it kills the whole process tree (`Process.Kill($true)`) and returns `ExitCode=124, TimedOut=$true`. Tasks 14A and 19A use it too (pre-flight F28).
+  - `Get-ApSandboxSource -WorktreePath` → `@{ Kind='dockerfile'|'image'|'none'; Path; Image }`. It prefers `.autopilot/Dockerfile`. A `.devcontainer/devcontainer.json` with `build.dockerfile` → `dockerfile` with that path; with only `image` → `Kind='image'` and `Image` = that ref, which is run as it is, with no tag and no build (pre-flight F31). Anything else (features, compose) → `none`, with a reason.
+  - `Get-ApSandboxImageTag -Repo -WorktreePath` (Dockerfile sources only) → `autopilot/<owner>__<repo>:<first 12 hex of SHA-256 over the Dockerfile + every lockfile present>`, with `<owner>__<repo>` **lowercased**, because Docker image names must be lowercase (pre-flight F29). Lockfiles: package-lock.json, pnpm-lock.yaml, yarn.lock, poetry.lock, requirements*.txt, Cargo.lock, go.sum, Gemfile.lock.
+  - `Invoke-ApSandboxBuild -Repo <string> -WorktreePath <string>` → the image to run (the tag, or the devcontainer `Image`). It builds a Dockerfile source when the tag is missing (`docker build -t <tag> -f <dockerfile> <worktree>`), and makes sure the cache volume exists and is writable by the container user: on first use it runs the fixed argument list `run --rm --network none -v autopilot-cache-<owner>__<repo>:/cache <image> chown 1000:1000 /cache` (no host mount, no socket; golden-tested). Volume names may keep upper case. The CLI below and `autopilot map` (Task 19A) call it; it takes a path, so it is never exposed on the command line (pre-flight F30, F50).
   - `Get-ApSandboxRunArgs -Item -Repo -WorktreePath -Image -Phase 'setup'|'test'|'build'|'cmd' -Command <string[]> -Sandbox <hashtable>` → `[string[]]`, the **exact** `docker` arguments. Pure:
-    - `run --rm --init --label autopilot.item=<id>`;
+    - `run --rm --init --label autopilot.item=<id> --label autopilot.worktree=<worktree folder name>` (the second label lets `Remove-ApWorktrees`, Task 7B, find a worktree's containers; pre-flight F24);
     - `--user 1000:1000 --cap-drop ALL --security-opt no-new-privileges --read-only --tmpfs /tmp:rw,exec,size=1g`;
     - `--cpus <cpus> --memory <memory> --memory-swap <memory> --pids-limit <pids>`;
     - `--network none` unless the phase is `setup` (which gets the default bridge);
     - `-v <worktree>:/work -v autopilot-cache-<owner>__<repo>:/cache -e HOME=/tmp -e npm_config_cache=/cache/npm -e PIP_CACHE_DIR=/cache/pip -w /work`;
     - then `<image> sh -c <setup|test|build string from config>`, or for `cmd`, the argv as given (no shell).
-  - `autopilot sandbox build --item <id>` → builds the image if the tag is missing (`docker build -t <tag> -f <dockerfile> <worktree>`), and prints the tag.
+  - `autopilot sandbox build --item <id>` → resolves the item's worktree, calls `Invoke-ApSandboxBuild`, and prints the image.
   - `autopilot sandbox run --item <id> -- setup|test|build|<argv...>`:
-    1. Builds if needed.
-    2. Runs `docker` with those arguments and a kill at `sandbox.timeout`.
-    3. Tees redacted output to `Runs/<run-id>/sandbox-<index>-<phase>.log` and prints the last 200 lines.
+    1. Builds if needed (`Invoke-ApSandboxBuild`).
+    2. Runs `docker` with those arguments through `Invoke-ApExternalStreaming -Timeout <sandbox.timeout> -TailLines 200`.
+    3. Tees redacted output to `Runs/<run-id>/sandbox-<index>-<phase>.log` and prints the last 200 lines (both done by `Invoke-ApExternalStreaming`).
     4. Exits with the container's code: 124 on timeout, 6 for `image: none` ("No sandbox for this repo: rely on CI").
 - Plan decision: `cmd` (an arbitrary argv) is allowed so agents can run one test file or a repro script. It always runs with `--network none`.
 - Every `docker` call (build, run, rm) passes `-Environment (Get-ApDockerContext).Env`, so it reaches Colima on macOS (Docker Desktop on Windows, later). The argument lists are the same on both OSes.
 
 - [ ] **Step 1: Write the failing tests.**
-  - Golden argument lists for setup, test and cmd.
-  - Source detection for: a Dockerfile, a devcontainer with `image`, a devcontainer with `build.dockerfile`, a devcontainer with only features → `none`.
-  - The tag changes when the lockfile changes and not when `src/` changes.
+  - Golden argument lists for setup, test and cmd (each with both labels; pre-flight F24), and for the cache-volume `chown` run (pre-flight F30).
+  - Source detection for: a Dockerfile, a devcontainer with `image` (→ `Kind='image'`, no build call; pre-flight F31), a devcontainer with `build.dockerfile`, a devcontainer with only features → `none`.
+  - The tag changes when the lockfile changes and not when `src/` changes. Repo `Owner/My-App` → tag `autopilot/owner__my-app:<hash>` (pre-flight F29).
+  - `tests/exec-streaming.Tests.ps1`, with no mocks (moved from Task 14A; pre-flight F28): `Invoke-ApExternalStreaming` on `pwsh -NoProfile -Command "Write-Output ghp_abcdefghijklmnopqrstuvwxyz12; exit 2"` → `ExitCode` 2 and `[REDACTED]` in the log file; on `Start-Sleep 5` with a 1 s timeout → 124 and `TimedOut`; with `-TailLines 2` on 5 lines → only the last 2 are printed.
   - Review Focus 9, a table of hostile inputs, each refused or rendered safe:
     - an item whose worktree is a symlink to `/` (on Windows, a junction to `C:\`);
     - a `cmd` argv containing `-v /:/host` or `-v C:\:/host` (it stays an argument to the container's program, after the image name);
@@ -764,10 +807,11 @@ It 'caps at max_tasks' { (Build-ApQueue $cfgMax2 @($snapMany) $state $now -Phase
 - Create: `lib/lock.ps1`, `tests/lock.Tests.ps1`
 
 **Interfaces:**
+- Consumes: `Read-ApConfig` (schedule timezone), `Get-ApPaths` (`Lock`, `Runs`) (pre-flight F59).
 - Produces:
   - `Enter-ApRunLock -Path <string> -MaxAge <TimeSpan> -Now <DateTimeOffset> -RunId <string>` → `[bool]`.
   - `Exit-ApRunLock -Path <string>`.
-  - CLI: `autopilot lock acquire` exits **0** if acquired, **3** if held. `autopilot lock release` exits 0.
+  - CLI: `autopilot lock acquire` exits **0** if acquired, **3** if held. On success it creates the run id (`yyyyMMdd-HHmmss` in the schedule timezone), records it in the lock file, and writes it to `Runs/current`, which both `autopilot queue` phases (Task 7) reuse (pre-flight F59). `autopilot lock release` exits 0.
   - Lock file JSON: `{ runId, startedAt, pid }`. `MaxAge` = `run.max_duration` + 30m.
 
 - [ ] **Step 1: Write the failing tests.**
@@ -776,6 +820,7 @@ It 'caps at max_tasks' { (Build-ApQueue $cfgMax2 @($snapMany) $state $now -Phase
   - Acquire when the existing lock's `startedAt` is older than MaxAge → true, and the file now holds the new runId.
   - Release removes the file.
   - A corrupt lock file counts as stale.
+  - `autopilot lock acquire` writes `Runs/current` with the same run id it puts in the lock file (pre-flight F59).
 - [ ] **Step 2: Run and see FAIL.**
 - [ ] **Step 3: Implement.** Create the file with `FileMode.CreateNew` so acquiring is atomic.
 - [ ] **Step 4: Run → PASS.**
@@ -830,7 +875,8 @@ It 'caps at max_tasks' { (Build-ApQueue $cfgMax2 @($snapMany) $state $now -Phase
   1. Write the plan YAML (the spec schema, at most `{{max_stories}}` stories, the smallest touch sets that are honest).
   2. Run `autopilot plan validate --repo <r> --file <tmp>` and fix any errors.
   3. Post it as the plan comment (marker + yaml fence).
-  4. Add `agent:planned`, and remove `agent:replan` and `agent:needs-info`.
+  4. Add `agent:planned`, and remove `agent:replan` and `agent:needs-info` (only the planner removes `agent:replan`; pre-flight F21).
+  - When re-planning, keep the id and `touch` of every story whose PR is still valid; give changed or new stories new ids. `autopilot sweep` closes draft story PRs whose story was dropped or changed (pre-flight F60).
   5. Post a note.
 - If the brief has `## Plan errors`, fix exactly those. If validation still fails, post `<!-- autopilot:note plan=invalid -->` and add `agent:failed`.
 - The safety paragraph and `{{extra_instructions}}`.
@@ -838,6 +884,7 @@ It 'caps at max_tasks' { (Build-ApQueue $cfgMax2 @($snapMany) $state $now -Phase
 **The mapper prompt (`autopilot map`) must contain:**
 - Draft `CLAUDE.md` (or extend the existing one without removing anything), `features.yaml`, and one card per feature under `{{cards_dir}}`. Use the card sections from the spec: purpose, entry points, key files, rules the code must keep, tests, pitfalls, lessons.
 - Features are user-visible capabilities or clear modules, 5–25 per repo. Every registry path must exist.
+- When the repo has neither `.autopilot/Dockerfile` nor `.devcontainer/`, also draft `.autopilot/Dockerfile` that can install, build and test the repo (spec, "Knowledge layer"; pre-flight F32).
 - Don't change code. Don't commit. `autopilot map` validates and commits.
 
 **The worker prompt must contain:**
@@ -871,6 +918,7 @@ It 'caps at max_tasks' { (Build-ApQueue $cfgMax2 @($snapMany) $state $now -Phase
   - Golden agent definition folders for (a), and for (d) `models.implementer: opus`, which changes only `implementer.md`.
   - Rendering the same config twice → identical bytes, and no `\d{4}-\d{2}-\d{2}` in the output.
   - The explorer's `tools` contain neither `Edit` nor `Write`.
+  - The mapper prompt contains `.autopilot/Dockerfile` (pre-flight F32).
   - The planner prompt contains "Never edit code" and the plan marker. The worker prompt contains `Autopilot-Story:` and "Part of #", and never "Closes #".
   - `New-ApPrompts` output contains no `{{`.
   - The worker prompt contains the exact markers and `Autopilot-Run:`.
@@ -904,14 +952,14 @@ It 'caps at max_tasks' { (Build-ApQueue $cfgMax2 @($snapMany) $state $now -Phase
 ### Task 11: Labels and log issues (plan, then apply)
 
 **Files:**
-- Create: `lib/labels.ps1`, `tests/labels.Tests.ps1`
+- Create: `lib/labels.ps1`, `lib/change.ps1` (the `Invoke-ApChange` dispatcher; Tasks 12 and 14 extend it; pre-flight F23), `tests/labels.Tests.ps1`
 
 **Interfaces:**
 - Produces:
   - `Get-ApRequiredLabels -RepoConfig <hashtable>` → `@(@{Name; Color; Description})`. Colours per hands-on-cloudroom.md: agent `0E8A16`, working `FBCA04`, done `5319E7`, failed `B60205`, reviewed `C5DEF5`, scope label `1D76DB`, planned `0052CC`, needs-info `D876E3`, replan `E99695`, plan-ok `2EA44F` (the last four are **plan decisions**).
   - `Get-ApLabelChanges -Repo <string> -Existing <array> -Required <array>` → `@(@{ Area='label'; Action='create'|'update'; Repo; Name; From; To })`. Name comparison is case-insensitive. Never `delete`.
   - `Get-ApLogIssueChange -Repo <string> -State <hashtable> -PostSummary <bool>` → `$null` or `@{ Area='log-issue'; Action='create'; Repo }`.
-  - `Invoke-ApChange -Change <hashtable>` dispatches label and log-issue changes to `gh label create|edit` and `gh issue create` + `gh issue pin`. It returns the created issue number and records it in state.
+  - `Invoke-ApChange -Change <hashtable>` (in `lib/change.ps1`) dispatches label and log-issue changes to `gh label create|edit` and `gh issue create` + `gh issue pin`. Every area returns the same shape, `@{ Result; Finding }`: `Result` is the area's output (here, the created issue number), and `Finding` is `$null` or a finding in the `Test-ApConfig` shape. It doesn't write state: `Invoke-ApApply` (Task 14) stores the number in `state.logIssues` (pre-flight F22, F23).
 
 - [ ] **Step 1: Write the failing tests.**
   - A missing label → create.
@@ -920,6 +968,7 @@ It 'caps at max_tasks' { (Build-ApQueue $cfgMax2 @($snapMany) $state $now -Phase
   - Identical labels → no changes.
   - An existing extra label → no delete.
   - A log issue already in state → `$null`.
+  - `Invoke-ApChange` on a log-issue change → `@{ Result=<number>; Finding=$null }` (pre-flight F23).
 - [ ] **Step 2: FAIL → Step 3: implement → Step 4: PASS.**
 - [ ] **Step 5: Commit.** `feat: label and log issue change planning`
 
@@ -929,6 +978,7 @@ It 'caps at max_tasks' { (Build-ApQueue $cfgMax2 @($snapMany) $state $now -Phase
 
 **Files:**
 - Create: `lib/enforcement.ps1`, `tests/enforcement.Tests.ps1`, `tests/golden/claude-sandbox-macos.json`
+- Modify: `lib/change.ps1` (add the `claude-deny`, `claude-sandbox` and `ruleset` areas to `Invoke-ApChange`; pre-flight F23)
 
 **Interfaces:**
 - Consumes: `Get-ApPlatformPaths`, `Get-ApPlatformDefaults`, `Get-ApRepoConfig`.
@@ -936,14 +986,15 @@ It 'caps at max_tasks' { (Build-ApQueue $cfgMax2 @($snapMany) $state $now -Phase
   - `Get-ApDenyRules -Config <hashtable>` → `[string[]]`. It always includes the push-to-main and force-push rules, and one rule per entry of `(Get-ApPlatformDefaults).DenyCommands`: on macOS `Bash(docker:*)`, `Bash(colima:*)`, `Bash(limactl:*)`, `Bash(launchctl:*)`, `Bash(sudo:*)`; on Windows (later) `docker` and `wsl`. It includes the `gh pr merge` rule unless `merge.allowed` is true in at least one repo; the queue still controls per-repo merging. The **exact rule strings come from `docs/spike-results.md`** (item M5).
   - `Get-ApDenyRuleChanges -SettingsJson <string> -Managed <string[]> -Desired <string[]>` → a change list (`Area='claude-deny'`). It only adds and removes strings listed in state `managedDenyRules`.
   - `Get-ApRulesetPayload` → a hashtable for `POST repos/<r>/rulesets`: name `autopilot: protect main`, target branch `main` (the repo's default branch), with rules `deletion`, `non_fast_forward`, `pull_request` (0 approvals).
-  - `Get-ApAgentShellSandboxSettings -Config` → `$null` when `sandbox.agent_shell` resolves to off. On macOS it resolves to **on** by default (`auto`, Task 3). Otherwise it returns the Claude Code sandbox settings block (exact keys and `excludedCommands` from spike item M7):
-    - writes allowed in `<workspace>/**/.wt/**` and `(Get-ApPlatformPaths).TempDir`;
+  - `Get-ApAgentShellSandboxSettings -Config` → `$null` when the top-level `sandbox.agent_shell` resolves to off. It is top-level only, because it controls one user-level settings block (pre-flight F35). On macOS it resolves to **on** by default (`auto`, Task 3). Otherwise it returns the Claude Code sandbox settings block (exact keys and `excludedCommands` from spike item M7):
+    - writes allowed in `<workspace>/**/.wt/**` (every worktree, not only the current item's: there is one user-level settings file, and `autopilot scope` still catches stray files at PR time; spec, "Sandbox and worktrees"; pre-flight F34) and `(Get-ApPlatformPaths).TempDir`;
     - reads denied for every `(Get-ApPlatformPaths).SecretReadDenyPaths` entry (macOS: `~/.config/gh`, `~/.claude*`, `~/.ssh`, `~/Library/Keychains`);
     - all access (read, write, connect) denied for every `(Get-ApPlatformDefaults).ExtraSandboxDenyPaths` entry (macOS: `~/.colima/**`, which holds the Docker socket);
-    - the network allowlist is the union of the per-repo registries (default `registry.npmjs.org`, `pypi.org`, `files.pythonhosted.org`);
+    - every path is written `~`-expanded and as a **real path** (macOS: `/var/folders/...` becomes `/private/var/folders/...`, because Seatbelt matches canonical paths; spike M7 confirms it) (pre-flight F36);
+    - the network allowlist is the constant `$ApSandboxRegistries` = `registry.npmjs.org`, `pypi.org`, `files.pythonhosted.org` (in `lib/enforcement.ps1`; plan decision: there is no config key, because validation rejects unknown keys; pre-flight F33);
     - `git`, `gh` and `autopilot` are excluded, so `autopilot sandbox` stays the only door to Docker.
     It is applied as change `Area='claude-sandbox'`, managing only those keys.
-  - `Invoke-ApChange` handles `claude-deny` (rewrites `permissions.deny` in `(Get-ApPlatformPaths).ClaudeSettingsPath`, keeping other keys), `claude-sandbox` (same file) and `ruleset` (create or update by name). A 403/422 response becomes a **warning** finding; it never throws.
+  - `Invoke-ApChange` (in `lib/change.ps1`, from Task 11) handles `claude-deny` (rewrites `permissions.deny` in `(Get-ApPlatformPaths).ClaudeSettingsPath`, keeping other keys), `claude-sandbox` (same file) and `ruleset` (create or update by name). It returns `@{ Result; Finding }` like every area: a 403/422 response becomes a **warning** in `Finding`; it never throws (pre-flight F23).
 
 - [ ] **Step 1: Write the failing tests.**
   - Merge off → the rules include the merge rule.
@@ -954,7 +1005,8 @@ It 'caps at max_tasks' { (Build-ApQueue $cfgMax2 @($snapMany) $state $now -Phase
   - `agent_shell: false` → no `claude-sandbox` change.
   - **Review Focus 11:** `agent_shell: auto` on macOS → a `claude-sandbox` change whose block matches `tests/golden/claude-sandbox-macos.json`: it denies all access to `~/.colima/**`, denies reads of `~/Library/Keychains`, and excludes `autopilot`. Unrelated keys in `settings.json` are untouched.
   - The ruleset payload matches the spec.
-  - A mocked 403 → a warning finding and no throw.
+  - A mocked 403 → `@{ Result=$null; Finding=<warning> }` and no throw (pre-flight F23).
+  - On macOS, the real `TempDir` (under the `/var` symlink) appears in the settings in its `/private/var/...` form (pre-flight F36).
 - [ ] **Step 2: FAIL → Step 3: implement → Step 4: PASS.**
 - [ ] **Step 5: Commit.** `feat: Claude deny rules, agent-shell sandbox, optional main ruleset`
 
@@ -971,7 +1023,8 @@ Replaces Task 13 (Cloudroom loop) for now. Task 13 moves to "Later: Windows laye
 **Interfaces:**
 - Consumes: `Get-ApScheduleSlots` (Task 4), `Get-ApPaths`, `Get-ApPlatformPaths`, `Invoke-ApExternal`.
 - Produces (the scheduler part of the adapter contract, in `lib/platform/macos.ps1`):
-  - `ConvertTo-ApLaunchdPlist -Label <string> -ProgramArguments <string[]> [-Slots <array>] -StdOut <string> -StdErr <string> -Environment <hashtable> [-RunAtLoad]` → the plist XML as a string. Pure and deterministic: keys in a fixed order (`Label`, `ProgramArguments`, `EnvironmentVariables`, `StartCalendarInterval`, `RunAtLoad`, `StandardOutPath`, `StandardErrorPath`); slots in `Get-ApScheduleSlots` order; a slot's `Weekday` and `Hour` keys are left out when `$null`; LF line endings; UTF-8 without BOM. Task 15A reuses it for Colima.
+  - `ConvertTo-ApLaunchdPlist -Label <string> -ProgramArguments <string[]> [-Slots <array>] -StdOut <string> -StdErr <string> -Environment <hashtable> [-RunAtLoad]` → the plist XML as a string. Pure and deterministic: keys in a fixed order (`Label`, `ProgramArguments`, `EnvironmentVariables`, `StartCalendarInterval`, `RunAtLoad`, `StandardOutPath`, `StandardErrorPath`); slots in `Get-ApScheduleSlots` order; a slot's `Weekday` and `Hour` keys are left out when `$null`; LF line endings; UTF-8 without BOM, and the declaration reads `<?xml version="1.0" encoding="UTF-8"?>`. An `XmlWriter` over a `StringWriter` declares `utf-16`, which `plutil` rejects, so write through an `XmlWriter` on a `MemoryStream` with `[Text.UTF8Encoding]::new($false)` and decode the bytes (pre-flight F37). Optional `-KeepAlive` adds `KeepAlive` true after `RunAtLoad` (Task 15A, pre-flight F41). Task 15A reuses it for Colima.
+  - `Invoke-ApLaunchdReload -Label <string> -PlistPath <string>` → nothing; throws `ApExternalError`. When the job is loaded, it runs `launchctl bootout gui/<uid>/<label>` (exit code ignored), then polls `launchctl print gui/<uid>/<label>` every 0.5 s for up to 10 s until it fails (bootout is asynchronous). Then it runs `launchctl bootstrap gui/<uid> <PlistPath>`, retrying once after 1 s on exit 5 ("Input/output error"); any other non-zero exit, or a second 5, throws. `Invoke-ApScheduleChange` and Task 15A's `Start-ApDockerHost` both use it (pre-flight F39).
   - `Get-ApRunPlistText -Config <hashtable>` → the plist for `dev.autopilot.run`:
     - `ProgramArguments` = `(Get-ApPlatformPaths).LauncherPath`, `run` (that is, `/usr/local/bin/autopilot run`);
     - `StartCalendarInterval` from `Get-ApScheduleSlots $Config.schedule`;
@@ -982,28 +1035,28 @@ Replaces Task 13 (Cloudroom loop) for now. Task 13 moves to "Later: Windows laye
   - `Get-ApScheduleChange -Config <hashtable>` → `$null` when the file text equals `Get-ApRunPlistText` and the job is loaded; otherwise `@{ Area='schedule'; Action='create'|'update'; Id='dev.autopilot.run'; PlistPath; Text; Diff }`. `Diff` is a line diff of the old and new plist (empty for `create`).
   - `Invoke-ApScheduleChange -Change <hashtable>` → `@{ Platform='macos'; Id='dev.autopilot.run' }` (Task 14 records it in state `schedule`). It:
     1. creates the LaunchAgents folder if needed and writes `Text` to `PlistPath`;
-    2. runs `launchctl bootout gui/<uid>/dev.autopilot.run` when the job is loaded (its exit code is ignored);
-    3. runs `launchctl bootstrap gui/<uid> <PlistPath>`; a non-zero exit throws `ApExternalError`.
+    2. calls `Invoke-ApLaunchdReload -Label dev.autopilot.run -PlistPath <PlistPath>` (bootout when loaded, wait for it to finish, bootstrap with one retry on exit 5; pre-flight F39).
+    Because bootout kills a run in progress, `Invoke-ApApply` (Task 14) skips this change, with a warning, while `run.lock` is held and not stale (pre-flight F39).
   - `Remove-ApSchedule` → bootout, then delete `dev.autopilot.run.plist`. It never touches any other plist.
   - `Get-ApSchedulerStatus -State <hashtable>` → `@{ Registered; Loaded; LastExitStatus:[int|null]; Paused:[bool] }`. `LastExitStatus` is parsed from the `launchctl print` line format recorded in the spike (`$null` if the job never ran). `Paused` is `State.paused` (kept by `autopilot run`, Task 14A).
-  - `Test-ApPlatformConfig -Config <hashtable>` → findings in the `Test-ApConfig` shape. macOS: an **error** on `schedule.timezone` when it is set and isn't the Mac's own zone (`Get-ApLocalTimeZoneId`, a one-line wrapper over `[TimeZoneInfo]::Local.Id`, so tests can mock it). Message: "launchd runs in the Mac's timezone (<id>); set schedule.timezone to it or leave it empty". Plan decision: launchd has no timezone setting, and converting times would break at daylight-saving changes.
+  - `Test-ApPlatformConfig -Config <hashtable>` → findings in the `Test-ApConfig` shape. macOS: an **error** on `schedule.timezone` when it is set and isn't the Mac's own zone. `Get-ApLocalTimeZoneId` (mockable) returns the IANA id from the `/etc/localtime` link target (`readlink /etc/localtime`, the part after `zoneinfo/`), because `[TimeZoneInfo]::Local.Id` can return an alias (`Atlantic/Jan_Mayen` for `Europe/Berlin`). The configured zone is accepted when its id equals that id **or** `[TimeZoneInfo]::FindSystemTimeZoneById(<configured>).HasSameRules([TimeZoneInfo]::Local)` (pre-flight F38). Message: "launchd runs in the Mac's timezone (<id>); set schedule.timezone to it or leave it empty". Plan decision: launchd has no timezone setting, and converting times would break at daylight-saving changes.
 
 - [ ] **Step 1: Write the failing tests.**
-  - Golden plists: (a) `every: 15m, between: 08:00-20:00, days: mon-fri` → `launchd-run-weekdays.plist` (240 slots, each with `Weekday`, `Hour` and `Minute`); (b) `at: ['07:00','22:30']`, every day → `launchd-run-at.plist` (2 slots, no `Weekday`).
-  - `plutil -lint` accepts both golden files.
+  - Golden plists: (a) `every: 15m, between: 08:00-20:00, days: mon-fri` → `launchd-run-weekdays.plist` (240 slots, each with `Weekday`, `Hour` and `Minute`); (b) `at: ['07:00','22:30']`, every day → `launchd-run-at.plist` (2 slots, no `Weekday`). The tests set `HOME=/Users/agent` and `AUTOPILOT_HOME=/Users/agent/.autopilot` (restored afterwards), so the paths in the golden files don't depend on the machine (pre-flight F40).
+  - `plutil -lint` accepts both golden files, and the rendered text (written as UTF-8) starts with `<?xml version="1.0" encoding="UTF-8"?>` (pre-flight F37).
   - Rendering the same config twice gives identical text.
   - With mocked `launchctl`, `id` and `Get-ApLaunchAgentsDir`:
     - no plist → `create`;
     - same text and loaded → `$null`;
     - same text but not loaded → `update`;
     - a changed schedule → `update` with a non-empty `Diff`;
-    - `Invoke-ApScheduleChange` on a loaded job calls exactly `launchctl bootout gui/501/dev.autopilot.run`, then `launchctl bootstrap gui/501 <path>`;
-    - a bootstrap exit 5 → throws;
+    - `Invoke-ApScheduleChange` on a loaded job calls exactly `launchctl bootout gui/501/dev.autopilot.run`, then `launchctl print` until it fails, then `launchctl bootstrap gui/501 <path>` (pre-flight F39);
+    - a bootstrap exit 5 followed by 0 → no throw, two bootstrap calls; exit 5 twice → throws; exit 1 → throws at once (pre-flight F39);
     - `Remove-ApSchedule` leaves `com.example.other.plist` in the same folder untouched.
   - `Get-ApSchedulerStatus` reads `LastExitStatus = 1` from a recorded `launchctl print` fixture, and `Paused` from the state passed in.
-  - `Test-ApPlatformConfig`: `schedule.timezone: Asia/Tokyo` with `Get-ApLocalTimeZoneId` mocked to `Europe/Berlin` → an error on `schedule.timezone`; `$null` or `Europe/Berlin` → no finding.
+  - `Test-ApPlatformConfig`: `schedule.timezone: Asia/Tokyo` with `Get-ApLocalTimeZoneId` mocked to `Europe/Berlin` → an error on `schedule.timezone`; `$null` or `Europe/Berlin` → no finding. `Get-ApLocalTimeZoneId` with `readlink` mocked to `/var/db/timezone/zoneinfo/Europe/Berlin` → `Europe/Berlin`, whatever `[TimeZoneInfo]::Local.Id` says (on the build Mac it says `Atlantic/Jan_Mayen`) (pre-flight F38).
 - [ ] **Step 2: Run and see FAIL.**
-- [ ] **Step 3: Implement.** Build the plist with an XML writer (not string concatenation), and escape every value.
+- [ ] **Step 3: Implement.** Build the plist with an XML writer on a UTF-8 `MemoryStream` (not string concatenation, not a `StringWriter`; pre-flight F37), and escape every value.
 - [ ] **Step 4: Run → PASS.**
 - [ ] **Step 5: Commit.** `feat: launchd schedule adapter for macOS`
 
@@ -1012,16 +1065,17 @@ Replaces Task 13 (Cloudroom loop) for now. Task 13 moves to "Later: Windows laye
 ### Task 14: State, apply plan, confirm, execute (`autopilot apply`)
 
 **Files:**
-- Create: `lib/state.ps1`, `lib/apply.ps1`, `tests/apply.Tests.ps1`
+- Create: `lib/apply.ps1`, `tests/apply.Tests.ps1`
+- Modify: `lib/state.ps1` (created in Task 7; pre-flight F22), `lib/change.ps1` (add the `clone`, `agent-def` and `schedule` areas to `Invoke-ApChange`; pre-flight F23)
 
 **Interfaces:**
-- Consumes: Tasks 3, 9, 10, 11, 12, 13M (the platform's scheduler functions; Task 13 on Windows, later).
+- Consumes: Tasks 3, 7 (`Read-ApState`/`Save-ApState`), 8 (`run.lock`), 9, 10, 11, 12, 13M (the platform's scheduler functions; Task 13 on Windows, later).
 - Produces:
-  - `Read-ApState` / `Save-ApState -State <hashtable>`. Shape: `{ agentUser, useCurrentAccount, logIssues:{repo:number}, managedDenyRules:[], managedAgentFiles:[], lastAudit:{repo:iso-date}, schedule:{platform, id}, skippedSteps:[] }`. `schedule` replaces the old `loopName`; it holds what `Invoke-ApScheduleChange` returned. Task 14A adds the run fields.
+  - `Read-ApState` / `Save-ApState -State <hashtable>` (from Task 7; this task completes the defaults). Shape: `{ agentUser, useCurrentAccount, logIssues:{repo:number}, managedDenyRules:[], managedAgentFiles:[], lastAudit:{repo:iso-date}, schedule:{platform, id}, skippedSteps:[] }`. `schedule` replaces the old `loopName`; it holds what `Invoke-ApScheduleChange` returned. Task 14A adds the run fields.
   - `autopilot state audited --repo <r>`, which sets `lastAudit[repo]` to now (used by `audit_knowledge`, Task 9).
   - `autopilot state set <key> <value>` (moved here from the old Task 17; `install.sh` uses it). Only `useCurrentAccount` (`true`/`false`) may be set; any other key exits 1 (plan decision).
-  - `Get-ApApplyPlan -Config <hashtable> -State <hashtable>` → `@{ Findings; Changes; PromptDiffs }`. It also includes the clone step (`Area='clone'`) for repos missing from `workspace`, the findings of `Test-ApPlatformConfig`, and the schedule change from `Get-ApScheduleChange -Config` (`Area='schedule'`).
-  - `Invoke-ApApply [-Yes]` → exit code. It validates (offline and online); any error → print and exit 1. It prints the plan. With no changes and no prompt diffs, it prints "Nothing to change" and exits 0 **without asking**. Otherwise it asks Y/n (skipped by `-Yes`), executes the changes in order (clone, labels, log issues, prompts written to `Generated/{run,planner,worker,mapper}-prompt.md`, agent definitions, deny rules, agent-shell sandbox, ruleset, schedule), and saves state. `Invoke-ApChange` sends `Area='schedule'` to `Invoke-ApScheduleChange` and stores its result in state `schedule`.
+  - `Get-ApApplyPlan -Config <hashtable> -State <hashtable>` → `@{ Findings; Changes; PromptDiffs }`. It also includes the clone step (`Area='clone'`) for repos missing from `workspace`, the findings of `Test-ApPlatformConfig`, and the schedule change from `Get-ApScheduleChange -Config` (`Area='schedule'`). A clone goes to `<workspace>/<owner>__<repo>` (the folder `Get-ApWorktreePath` assumes), and the clone step appends `.wt/` to that clone's `.git/info/exclude` (pre-flight F65).
+  - `Invoke-ApApply [-Yes]` → exit code. It validates (offline and online); any error → print and exit 1. It prints the plan. With no changes and no prompt diffs, it prints "Nothing to change" and exits 0 **without asking**. Otherwise it asks Y/n (skipped by `-Yes`), executes the changes in order (clone, labels, log issues, prompts written to `Generated/{run,planner,worker,mapper}-prompt.md`, agent definitions, deny rules, agent-shell sandbox, ruleset, schedule), and saves state. Every `Invoke-ApChange` call returns `@{ Result; Finding }`: findings are printed, and `Invoke-ApApply` stores a log issue's `Result` in `state.logIssues[repo]` (pre-flight F22, F23). `Invoke-ApChange` sends `Area='schedule'` to `Invoke-ApScheduleChange`, and `Invoke-ApApply` stores its `Result` in state `schedule`. While `run.lock` is held and not stale, the schedule change is skipped with a warning ("a run is in progress; re-run `autopilot apply` after it"), because reloading the LaunchAgent would kill the run (pre-flight F39).
   - **Agent definitions** (`Area='agent-def'`): write each `Agents` file to the agent user's `~/.claude/agents/<name>.md` when it differs. Only files listed in state `managedAgentFiles`, or new names that don't exist yet, are written. A file with our name but **without** the managed marker is left alone, and becomes an error finding ("rename your agent `<name>`").
   - Prompt diff: `git diff --no-index --color` between the existing generated file and a temporary new one.
 
@@ -1035,6 +1089,9 @@ Replaces Task 13 (Cloudroom loop) for now. Task 13 moves to "Later: Windows laye
   - No secret in the saved state: the state JSON passed through `Test-ApContainsSecret` is false.
   - A `schedule` change (mocked `Get-ApScheduleChange`) runs last, through a mocked `Invoke-ApScheduleChange`, and its result lands in state `schedule`.
   - A `Test-ApPlatformConfig` error → exit 1 and no changes.
+  - A log-issue change whose `Invoke-ApChange` returns `@{ Result=42 }` → `state.logIssues[repo] = 42` (pre-flight F22, F23).
+  - A held, fresh `run.lock` → no `Invoke-ApScheduleChange` call, and a warning (pre-flight F39).
+  - A clone goes to `<workspace>/owner__repo`, and `.wt/` is added to its `.git/info/exclude` (pre-flight F65).
   - `autopilot state set useCurrentAccount true` writes it; `autopilot state set paused false` → exit 1.
 - [ ] **Step 2: FAIL → Step 3: implement** (wire `apply` and `state` into `Invoke-ApCli`) **→ Step 4: PASS.**
 - [ ] **Step 5: Commit.** `feat: autopilot apply with plan and confirmation`
@@ -1047,15 +1104,14 @@ New core command, OS-agnostic. On macOS the LaunchAgent from Task 13M calls it. 
 
 **Files:**
 - Create: `lib/run.ps1`, `tests/run.Tests.ps1`
-- Modify: `lib/exec.ps1` (streaming helper), `lib/platform/macos.ps1` (`Get-ApClaudeAuthEnv`), `lib/state.ps1` (run fields)
+- Modify: `lib/platform/macos.ps1` (`Get-ApClaudeAuthEnv`), `lib/state.ps1` (run fields)
 
 **Interfaces:**
-- Consumes: `Read-ApConfig`, `Get-ApPaths`, `Read-ApState`, `Save-ApState`, `Test-ApPaused`, `Test-ApInWindow` (Task 4), `ConvertFrom-ApDuration`, `Protect-ApText`.
+- Consumes: `Read-ApConfig`, `Get-ApPaths`, `Read-ApState`, `Save-ApState`, `Test-ApPaused`, `Test-ApInWindow` (Task 4), `ConvertFrom-ApDuration`, `Protect-ApText`, `Invoke-ApExternalStreaming` (Task 7C, `lib/exec.ps1`: `-Name -Arguments [-WorkingDirectory] [-Environment] -Timeout -LogPath [-TailLines]` → `@{ ExitCode; TimedOut }`, redacted, kills the process tree on timeout with exit 124; pre-flight F28), `Get-ApPlatformDefaults` (`UseSetupToken`).
 - Produces:
-  - `Invoke-ApExternalStreaming -Name <string> -Arguments <string[]> [-WorkingDirectory <string>] [-Environment <hashtable>] -Timeout <TimeSpan> -LogPath <string>` → `@{ ExitCode:int; TimedOut:[bool] }` (in `lib/exec.ps1`). Every stdout and stderr line goes through `Protect-ApText`, then is appended to `LogPath` and written to the console. On timeout it kills the whole process tree (`Process.Kill($true)`) and returns `ExitCode=124, TimedOut=$true`. Task 19A uses it too.
-  - `$ApClaudeHeadlessArgs` (`[string[]]`, in `lib/run.ps1`): the permission flags from spike item M2, for example `@('--permission-mode','<mode>')`, plus `--allowedTools …` if M2 says it's needed. Task 19A uses it too.
+  - `$ApClaudeHeadlessArgs` (`[string[]]`, in `lib/run.ps1`; exported like every `$Ap*` constant, pre-flight F5): the permission flags from spike item M2, for example `@('--permission-mode','<mode>')`, plus `--allowedTools …` if M2 says it's needed. Task 19A uses it too.
   - `Get-ApClaudeAuthEnv` (adapter function; macOS in `lib/platform/macos.ps1`) → the extra environment for a headless Claude process.
-    - When the constant `$ApUseSetupToken` (spike M1) is `$false`: `@{}`; the Keychain login is used as is.
+    - When `(Get-ApPlatformDefaults).UseSetupToken` (the macOS constant `$ApUseSetupToken`, spike M1; pre-flight F6) is `$false`: `@{}`; the Keychain login is used as is.
     - When it is `$true`: runs `security find-generic-password -a <user> -s dev.autopilot.claude-token -w` and returns `@{ CLAUDE_CODE_OAUTH_TOKEN = <output> }`. A missing item throws `ApAuthError` "no Claude token in the Keychain; run `autopilot setup` (step 5)". The value is never logged or written to a file.
   - State fields (add to `Read-ApState` defaults): `paused:[bool]` (false), `consecutiveFailures:int` (0), `pausedAt`, `lastRun:{ at; exitCode; log }`.
   - `Invoke-ApRun [-Force] -Now <DateTimeOffset>` → exit code. In order:
@@ -1077,9 +1133,9 @@ New core command, OS-agnostic. On macOS the LaunchAgent from Task 13M calls it. 
   - Exit 0 after two failures → `consecutiveFailures` 0.
   - **Review Focus 10:** three failing runs in a row → `paused` true after the third; a fourth invocation makes no call; a skipped run in between doesn't change the counter; a timeout (`ExitCode=124, TimedOut=$true`) counts as a failure.
   - `Invoke-ApResume` clears both fields.
-  - No mocks for this one: `Invoke-ApExternalStreaming` on `pwsh -NoProfile -Command "Write-Output ghp_abcdefghijklmnopqrstuvwxyz12; exit 2"` → `ExitCode` 2 and `[REDACTED]` in the log file; on `Start-Sleep 5` with a 1 s timeout → 124 and `TimedOut`.
-  - The auth value never reaches the log: `Get-ApClaudeAuthEnv` mocked to return `sk-ant-oat01-abcdefghijklmnopqrstuvwxyz`; the log file passes `Test-ApContainsSecret` = false.
-  - `Get-ApClaudeAuthEnv` with `$ApUseSetupToken` true and a mocked `security` exit 44 → throws `ApAuthError`.
+  - (The no-mock tests of `Invoke-ApExternalStreaming` itself live in Task 7C; pre-flight F28.)
+  - The auth value never reaches the log. This test does **not** mock `Invoke-ApExternalStreaming`: it puts a fake `claude` script first on `PATH` that prints `$env:CLAUDE_CODE_OAUTH_TOKEN` and exits 0, and mocks `Get-ApClaudeAuthEnv` to return `@{ CLAUDE_CODE_OAUTH_TOKEN = 'sk-ant-oat01-abcdefghijklmnopqrstuvwxyz' }`. The run log contains `[REDACTED]`, does not contain `sk-ant-`, and passes `Test-ApContainsSecret` = false (pre-flight F51).
+  - `Get-ApClaudeAuthEnv` with `Get-ApPlatformDefaults` mocked to `UseSetupToken=$true` and a mocked `security` exit 44 → throws `ApAuthError` (`Should -Throw -ErrorId 'ApAuthError'`).
 - [ ] **Step 2: Run and see FAIL.**
 - [ ] **Step 3: Implement** (wire `run` and `resume` into `Invoke-ApCli`).
 - [ ] **Step 4: Run → PASS.**
@@ -1097,7 +1153,8 @@ New core command, OS-agnostic. On macOS the LaunchAgent from Task 13M calls it. 
   - Step object: `@{ Id; Number; Title; Why; Check=[scriptblock]; Do=[scriptblock]; Verify=[scriptblock]; HelpSection=<string>; NeedsClaude=[bool]; Platforms=[string[]] }`. `Platforms` defaults to `@('macos','windows')`. `Check` and `Verify` return `[bool]`; `Do` returns nothing and may throw.
   - `Invoke-ApStep -Step <hashtable> [-ClaudeAvailable]` → `'done'|'skipped-already'|'skipped-by-user'|'failed'`.
   - `New-ApHelpContext -Step <hashtable> -ErrorText <string> -DoctorText <string>` → the path of a redacted markdown file in `(Get-ApPaths).Temp` (the platform's `TempDir`).
-  - `Invoke-ApClaudeHelp -ContextPath <string>` runs `claude` interactively with: "Read <path>. Help me fix this autopilot setup step on this computer (<Get-ApPlatform>). Explain before running commands."
+  - `Invoke-ApStep` offers "Ask Claude" only when the caller passes `-ClaudeAvailable`; `Invoke-ApSetup` (Task 16) passes it once step 05 has finished `done` or `skipped-already` (pre-flight F68).
+  - `Invoke-ApClaudeHelp -ContextPath <string>` runs `claude` interactively, through `Invoke-ApInteractive` (it needs the terminal; pre-flight F42), with: "Read <path>. Help me fix this autopilot setup step on this computer (<Get-ApPlatform>). Explain before running commands."
   - `Write-ApStepResult`, `Read-ApChoice -Options <string[]>`.
 
 - [ ] **Step 1: Write the failing tests** with `Read-ApChoice` and `Invoke-ApClaudeHelp` mocked:
@@ -1120,26 +1177,30 @@ New core command, OS-agnostic. On macOS the LaunchAgent from Task 13M calls it. 
 - Create: `tests/platform-macos-host.Tests.ps1`, `tests/golden/launchd-colima.plist`, `tests/fixtures/macos/{pmset-g-ok,pmset-g-sleep10,dscl-agent,colima-status-running,colima-status-stopped}.txt`
 
 **Interfaces:**
-- Consumes: `Invoke-ApExternal`, `ConvertTo-ApLaunchdPlist`, `Get-ApLaunchAgentsDir` and `$ApMacJobPath` (Task 13M), `Get-ApDockerContext`, `Get-ApPaths`.
+- Consumes: `Invoke-ApExternal`, `Invoke-ApInteractive` (Task 1), `ConvertTo-ApLaunchdPlist`, `Invoke-ApLaunchdReload`, `Get-ApLaunchAgentsDir` and `$ApMacJobPath` (Task 13M), `Get-ApDockerContext`, `Get-ApPaths`.
 - Produces (adapter functions, macOS):
-  - `Test-ApAgentUser [-Name 'agent']` → `@{ Exists:[bool]; IsAdmin:[bool]; IsCurrent:[bool] }`. `Exists`: `dscl . -read /Users/<name>` exits 0. `IsAdmin`: `dseditgroup -o checkmember -m <name> admin` exits 0. `IsCurrent`: `id -un` equals the name.
+  - `Test-ApAgentUser [-Name 'agent']` → `@{ Exists:[bool]; IsAdmin:[bool]; IsCurrent:[bool] }`. `Exists`: `dscl . -read /Users/<name>` exits 0. `IsAdmin`: `dseditgroup -o checkmember -m <name> admin` exits 0. `IsCurrent`: `id -un` equals the name. `doctor` uses it (Task 18; pre-flight F63).
   - `Test-ApLoginSession` → `[bool]`: `launchctl print gui/<uid>` exits 0 for the agent user.
-  - `Get-ApColimaPlistText -Workspace <string>` → the plist for `dev.autopilot.colima`, built with `ConvertTo-ApLaunchdPlist`:
-    - `ProgramArguments` = `/opt/homebrew/bin/colima` (or the `colima` found on `$ApMacJobPath`), `start`, `--cpu`, `4`, `--memory`, `8`, `--mount-type`, `virtiofs`, `--mount`, `<workspace>:w`;
-    - `RunAtLoad` true, no `KeepAlive` (plan decision: `colima start` exits once the VM is up; a stopped VM is caught by `Test-ApDockerHost` and restarted by setup step 06);
+  - `Get-ApColimaPlistText -Workspace <string> [-ColimaPath <string>]` → the plist for `dev.autopilot.colima`, built with `ConvertTo-ApLaunchdPlist`. `-ColimaPath` defaults to `<brew prefix>/bin/colima` (`$(brew --prefix)`: `/opt/homebrew` on Apple silicon, `/usr/local` on Intel); tests pass it explicitly so the golden file doesn't depend on the machine (pre-flight F40):
+    - `ProgramArguments` = `<ColimaPath>`, `start`, `-f`, `--vm-type`, `vz`, `--cpu`, `4`, `--memory`, `8`, `--mount-type`, `virtiofs`, `--mount`, `<workspace>:w`;
+    - `RunAtLoad` true and `KeepAlive` true (`-KeepAlive`). Plan decision: `colima start -f` stays in the foreground, the way Homebrew's own colima service runs it. Otherwise launchd kills the job's process group when `colima start` exits, which can take the VM down. `virtiofs` needs `--vm-type vz` (pre-flight F41);
     - output to `colima.out` / `colima.err` under `(Get-ApPaths).Logs`; `EnvironmentVariables.PATH` = `$ApMacJobPath`.
     Plan decision: `--mount <workspace>:w` is added to the spec's `colima start` flags, so the VM sees only the workspace (spike M6 confirms it).
-  - `Test-ApDockerHost` → `@{ Ok:[bool]; Detail:[string] }`: `colima status` exits 0, and `docker info --format '{{.ServerVersion}}'` with `-Environment (Get-ApDockerContext).Env` exits 0. `Detail` names the first thing that failed.
-  - `Start-ApDockerHost -Workspace <string>` → nothing; throws on failure. It writes `<LaunchAgentsDir>/dev.autopilot.colima.plist` when the text differs, boots it out and back in (`launchctl bootout` / `bootstrap gui/<uid>`, as in Task 13M), then polls `Test-ApDockerHost` every 5 s for up to 5 minutes (plan decision). On timeout it throws with the last `colima status` output.
-  - `Get-ApAlwaysOnStatus` → `@{ SleepNever:[bool]; AutoRestart:[bool]; FastUserSwitching:[bool]; AdminCommand:[string] }`. From `pmset -g` (`sleep 0`, `autorestart 1`) and `defaults read /Library/Preferences/.GlobalPreferences MultipleSessionEnabled` (`1`). `AdminCommand` = `sudo pmset -a sleep 0 disksleep 0 autorestart 1 && sudo defaults write /Library/Preferences/.GlobalPreferences MultipleSessionEnabled -bool true`.
-  - `Invoke-ApEditFile -Path <string>` → nothing. With `$env:EDITOR` set, it runs that editor in the terminal and waits. Otherwise it prints "Save, then quit TextEdit (⌘Q) to continue." and runs `open -W -n -e <path>` (a new TextEdit instance; `-W` returns when it quits). Plan decision.
+  - `Test-ApDockerHost` → `@{ Ok:[bool]; AutoStart:[bool]; Detail:[string] }`: `Ok` when `colima status` exits 0 and `docker info --format '{{.ServerVersion}}'` with `-Environment (Get-ApDockerContext).Env` exits 0. `AutoStart` when `launchctl print gui/<uid>/dev.autopilot.colima` exits 0, so core step 06 never names the job (pre-flight F43). `Detail` names the first thing that failed.
+  - `Start-ApDockerHost -Workspace <string>` → nothing; throws on failure. It first creates `<Workspace>` if it is missing (Colima can't mount a folder that doesn't exist, and step 06 runs before `apply` clones anything; pre-flight F41). It writes `<LaunchAgentsDir>/dev.autopilot.colima.plist` when the text differs and calls `Invoke-ApLaunchdReload -Label dev.autopilot.colima` (Task 13M: bootout, wait, bootstrap with one retry on exit 5; pre-flight F39). Then it polls `Test-ApDockerHost` every 5 s for up to 5 minutes (plan decision). On timeout it throws with the last `colima status` output.
+  - `Get-ApAlwaysOnStatus` → `@{ SleepNever:[bool]; AutoRestart:[bool]; FastUserSwitching:[bool]; AdminCommand:[string]; GuideText:[string] }`. From `pmset -g` (`sleep 0`, `autorestart 1`) and `defaults read /Library/Preferences/.GlobalPreferences MultipleSessionEnabled` (`1`). `AdminCommand` = `sudo pmset -a sleep 0 disksleep 0 autorestart 1 && sudo defaults write /Library/Preferences/.GlobalPreferences MultipleSessionEnabled -bool true`. `GuideText` = the guided steps for staying logged in (fast user switching: switch back to your own account without logging `agent` out) and for automatic login after a restart (System Settings → Users & Groups; not possible with FileVault on), so core step 07 carries no macOS text (pre-flight F43). "All on" means the three `[bool]` fields only (pre-flight F44).
+  - `Invoke-ApEditFile -Path <string>` → nothing. With `$env:EDITOR` set, it runs that editor through `Invoke-ApInteractive` (it needs the terminal; pre-flight F42) and waits. Otherwise it prints "Save, then quit TextEdit (⌘Q) to continue." and runs `open -W -n -e <path>` (a new TextEdit instance; `-W` returns when it quits). Plan decision.
 
 - [ ] **Step 1: Write the failing tests** with mocked externals:
-  - `Get-ApColimaPlistText -Workspace /Users/agent/agent/repos` matches `launchd-colima.plist`, and `plutil -lint` accepts it.
+  - `Get-ApColimaPlistText -Workspace /Users/agent/agent/repos -ColimaPath /opt/homebrew/bin/colima`, with `AUTOPILOT_HOME=/Users/agent/.autopilot` (restored afterwards), matches `launchd-colima.plist` (which holds `start -f --vm-type vz` and `KeepAlive`), and `plutil -lint` accepts it (pre-flight F40, F41).
+  - `Start-ApDockerHost` with a missing workspace folder creates it before the bootstrap (pre-flight F41).
+  - `Test-ApDockerHost`: `launchctl print .../dev.autopilot.colima` exit 113 → `AutoStart` false (pre-flight F43).
+  - `Get-ApAlwaysOnStatus` returns a non-empty `GuideText` (pre-flight F43).
+  - `Invoke-ApEditFile` with `EDITOR=vi` → one `Invoke-ApInteractive -Name vi` call and no `Invoke-ApExternal` call (pre-flight F42).
   - `Test-ApAgentUser`: `dscl` exit 0 and `dseditgroup` exit 67 → `Exists` true, `IsAdmin` false.
   - `Get-ApAlwaysOnStatus`: the `pmset-g-ok` fixture → `SleepNever` and `AutoRestart` true; `pmset-g-sleep10` → `SleepNever` false.
   - `Test-ApDockerHost`: `colima status` exit 1 → `Ok` false, `Detail` mentions colima; both OK → `Ok` true; the `docker` call received `DOCKER_HOST` through `-Environment`.
-  - `Start-ApDockerHost`: `Test-ApDockerHost` mocked to turn OK on the third poll (with `Start-Sleep` mocked) → no throw, and exactly one `launchctl bootstrap`; never OK → throws after the cap.
+  - `Start-ApDockerHost`: `Test-ApDockerHost` mocked to turn OK on the third poll (with `Start-Sleep` mocked) → no throw, and exactly one `Invoke-ApLaunchdReload` call; never OK → throws after the cap.
   - `Invoke-ApEditFile` with no `EDITOR` → exactly `open -W -n -e <path>`.
 - [ ] **Step 2: Run and see FAIL.**
 - [ ] **Step 3: Implement.**
@@ -1154,39 +1215,46 @@ New core command, OS-agnostic. On macOS the LaunchAgent from Task 13M calls it. 
 - Create: `lib/steps/03-user-tools.ps1`, `04-github.ps1`, `05-claude.ps1`, `06-docker-host.ps1`, `07-always-on.ps1`, `08-config.ps1`, `09-apply.ps1`, `10-test-offer.ps1`, `lib/cmd-setup.ps1`, `tests/setup.Tests.ps1`
 
 **Interfaces:**
-- Consumes: `Invoke-ApStep`, `Invoke-ApApply`, `Test-ApConfig`, `Test-ApConfigOnline`, `Test-ApPlatformConfig`, `Get-ApPaths`, `Read-ApState`, and the adapter functions `Get-ApPlatform`, `Get-ApPlatformDefaults`, `Test-ApDockerHost`, `Start-ApDockerHost`, `Get-ApAlwaysOnStatus`, `Invoke-ApEditFile`, `Get-ApClaudeAuthEnv`.
-- Produces: `Get-ApSetupSteps` → the step objects 3–10 (user phase), per the spec's table, keeping only steps whose `Platforms` contains `Get-ApPlatform`. `Invoke-ApSetup` runs them in order, stops on `'failed'`, and records `'skipped-by-user'` in state `skippedSteps`.
+- Consumes: `Invoke-ApStep`, `Invoke-ApApply`, `Test-ApConfig`, `Test-ApConfigOnline`, `Test-ApPlatformConfig`, `Get-ApPaths`, `Read-ApState`, `Invoke-ApExternal`, `Invoke-ApInteractive` (Task 1), and the adapter functions `Get-ApPlatform`, `Get-ApPlatformDefaults` (`RequiredTools`, `UseSetupToken`, `HelpDoc`), `Test-ApDockerHost` (`Ok`, `AutoStart`), `Start-ApDockerHost`, `Get-ApAlwaysOnStatus` (`SleepNever`, `AutoRestart`, `FastUserSwitching`, `AdminCommand`, `GuideText`), `Invoke-ApEditFile`, `Get-ApClaudeAuthEnv`.
+- Produces:
+  - `Select-ApPlatformSteps -Steps <hashtable[]> -Platform <string>` → the steps whose `Platforms` contains `Platform`, in `Number` order. Pure (pre-flight F62).
+  - `Get-ApSetupSteps` → `Select-ApPlatformSteps -Steps <step objects 3–10 (user phase), per the spec's table> -Platform (Get-ApPlatform)`.
+  - `Invoke-ApSetup` runs them in order, stops on `'failed'`, and records `'skipped-by-user'` in state `skippedSteps`. It passes `-ClaudeAvailable` to `Invoke-ApStep` for every step after step 05 has finished `done` or `skipped-already` (pre-flight F68).
 - The step files are core: they call adapter functions and never test the OS themselves. Every step in this task has `Platforms = @('macos','windows')`. The Windows layer adds its own Windows-only step later (Task 16W).
 
 Step specifics (macOS values come from the adapter):
 - **03:**
   - Check each of `(Get-ApPlatformDefaults).RequiredTools` by its version command (macOS: `git`, `gh`, `claude`, `pwsh`, `docker`, `colima`, `rg`).
   - A missing Homebrew tool → print "run the one line once more as an admin user" and fail; the user phase never installs machine-wide tools.
-  - A missing `claude` → Do runs Anthropic's native installer, `/bin/zsh -c 'curl -fsSL https://claude.ai/install.sh | bash'`, then re-checks (it also looks in `~/.local/bin`).
-  - When `sandbox.agent_shell` resolves on: check what spike M7 says Claude Code's sandbox needs on macOS (Seatbelt is built in, so normally nothing).
+  - A missing `claude` → Do runs Anthropic's native installer, `/bin/zsh -c 'curl -fsSL https://claude.ai/install.sh | bash'`, through `Invoke-ApInteractive` (pre-flight F42), then re-checks (it also looks in `~/.local/bin`).
+  - When `sandbox.agent_shell` resolves on: check that `(Get-ApPlatformDefaults).AgentShellTool` exists (macOS: `/usr/bin/sandbox-exec`, built in; pre-flight F46).
 - **04:**
   - Print the exact PAT permission list from the spec's Constraints, plus Administration when `protect_main_on_github` is on.
   - `Start-Process` the URL `https://github.com/settings/personal-access-tokens/new` (it opens the default browser on macOS too).
   - `Read-Host -AsSecureString`, then pipe it to `gh auth login --with-token` through `-InputText`; never store it in a variable that gets logged.
   - Verify with `gh repo view` per configured repo. Before the config exists, use `gh auth status`.
 - **05:**
-  - Check and sign in with the commands from spike M1.
-  - If `$ApUseSetupToken` (Task 14A) is `$true`: after the sign-in, run `claude setup-token` interactively, then run `security add-generic-password -U -a <user> -s dev.autopilot.claude-token -w` with `-w` as the **last** argument and no value, so `security` itself prompts for the token. autopilot never sees it.
+  - Check and sign in with the commands from spike M1. The interactive sign-in runs through `Invoke-ApInteractive` (pre-flight F42).
+  - If `(Get-ApPlatformDefaults).UseSetupToken` is `$true` (pre-flight F6): after the sign-in, run `claude setup-token` through `Invoke-ApInteractive`, then run `security add-generic-password -U -a <user> -s dev.autopilot.claude-token -w` through `Invoke-ApInteractive` (pre-flight F42), with `-w` as the **last** argument and no value, so `security` itself prompts for the token. autopilot never sees it.
   - Verify: the status command succeeds, and, with the fallback on, `Get-ApClaudeAuthEnv` returns without throwing (its value is never printed).
-- **06 (Docker host):** Check = `Test-ApDockerHost`.Ok and the `dev.autopilot.colima` job is loaded. Do = `Start-ApDockerHost -Workspace <config workspace, or the platform default before the config exists>`. Verify = `Test-ApDockerHost`.Ok.
+- **06 (Docker host):** Check = `Test-ApDockerHost`.Ok and `.AutoStart` (the adapter knows which job starts the Docker host; pre-flight F43). Do = `Start-ApDockerHost -Workspace <config workspace, or the platform default before the config exists>`. Verify = `Test-ApDockerHost`.Ok.
 - **07 (Always on):**
-  - Check = every field of `Get-ApAlwaysOnStatus` is true.
+  - Check = `SleepNever`, `AutoRestart` and `FastUserSwitching` of `Get-ApAlwaysOnStatus` are all true (only the `[bool]` fields; `AdminCommand` and `GuideText` are text; pre-flight F44).
   - Do = print `AdminCommand` ("run this as an admin user, then press Enter") and re-check; the user phase never runs `sudo`.
-  - Always print the guided steps for staying logged in (fast user switching: switch back to your own account without logging `agent` out) and for automatic login after a restart (System Settings → Users & Groups; not possible with FileVault on). Never set them silently.
+  - Always print `GuideText` from `Get-ApAlwaysOnStatus` (the platform's guided steps for staying logged in and for automatic login after a restart; pre-flight F43). Never set them silently.
 - **08:** copy the template if missing, `Invoke-ApEditFile` it, then `Test-ApConfig` + `Test-ApConfigOnline` + `Test-ApPlatformConfig`. Verify = no errors.
 - **09:** `Invoke-ApApply` (this loads the `dev.autopilot.run` LaunchAgent). **10:** offer `autopilot test`.
-- `HelpSection` for each step names the matching part of the README's "Troubleshooting (macOS)" section (written in Task 20).
+- `HelpSection` for each step names the matching part of `(Get-ApPlatformDefaults).HelpDoc` (macOS: the README's "Troubleshooting (macOS)" section, written in Task 20; pre-flight F43).
 
 - [ ] **Step 1: Write the failing tests.**
   - `Get-ApSetupSteps` on macOS returns steps 3–10 in order, each with non-empty `Why` and `HelpSection`, and step 06 is "Docker host".
-  - A step with `Platforms = @('windows')` is left out on macOS (add a fake one in the test).
+  - `Select-ApPlatformSteps` with a fake step whose `Platforms = @('windows')`, and `-Platform macos` → the fake step is left out (pre-flight F62).
+  - No file under `lib/steps/` contains `dev.autopilot`, `launchctl`, `FileVault` or `macOS` (pre-flight F43).
+  - Step 05 with `UseSetupToken` true runs `claude setup-token` and `security` through `Invoke-ApInteractive`, never through `Invoke-ApExternal` (pre-flight F6, F42).
+  - Step 07 with all three booleans true → Check true (pre-flight F44).
+  - `Invoke-ApSetup` passes `-ClaudeAvailable` to step 06 when step 05 returned `done`, and not to steps 03–05 (pre-flight F68).
   - In step 04, the PAT never reaches a log: a mocked `Invoke-ApExternal` receives it only via `-InputText`, and the transcript file passes `Test-ApContainsSecret` = false.
-  - In step 05 with the fallback on, the `security add-generic-password` call ends with `-w`, and no argument or `-InputText` holds a token.
+  - In step 05 with the fallback on, the `security add-generic-password` call (to `Invoke-ApInteractive`) ends with `-w`, and no argument holds a token.
   - Step 06: `Test-ApDockerHost` not OK → Do calls `Start-ApDockerHost` once.
   - Step 07: `SleepNever` false → the `AdminCommand` text is printed and no `sudo` call is made.
   - `Invoke-ApSetup` stops at the first `'failed'`.
@@ -1200,7 +1268,7 @@ Step specifics (macOS values come from the adapter):
 Replaces Task 17 (`install.ps1`) for now. Task 17 moves to "Later: Windows layer".
 
 **Files:**
-- Create: `install.sh`, `tests/install-sh.Tests.ps1`, `tests/stubs/install-sh/{id,sw_vers,uname,brew,sudo,dscl,curl}`, `tools/lint.ps1`
+- Create: `install.sh`, `tests/install-sh.Tests.ps1`, `tests/stubs/install-sh/{id,sw_vers,uname,brew,sudo,dscl,curl,pwsh}` (`pwsh` added: user phase 4.1 runs `pwsh -v`; pre-flight F52), `tools/lint.ps1`. Commit the stubs as executable (mode 100755: `chmod +x` and `git update-index --chmod=+x`; pre-flight F52).
 
 **Interfaces:**
 - Produces: `install.sh [--ref <ref>] [--owner <github-user>] [--dry-run]`, run as `curl -fsSL <raw-url>/install.sh | zsh`, or `… | zsh -s -- --ref v1` with options. The default ref is `main`. The default owner is the constant `REPO_OWNER`, set once before publishing (Task 20).
@@ -1209,15 +1277,15 @@ Replaces Task 17 (`install.ps1`) for now. Task 17 moves to "Later: Windows layer
 - `tools/lint.ps1` → exit 0 when clean: runs `zsh -n install.sh`, and `shellcheck -s bash -S error install.sh` when `shellcheck` is installed (best effort; a missing `shellcheck` prints a note). Task 17 adds the `install.ps1` checks later.
 
 Behaviour (spec, "The one line", macOS):
-1. **Start:** `#!/bin/zsh`, then `emulate -L zsh` and `setopt err_exit no_unset pipe_fail`. Every side-effecting command goes through one helper, `run`, which prints `+ <command>` and executes it unless `--dry-run`. Every interactive command reads from `/dev/tty` (plan decision: under `curl | zsh`, standard input is the script itself).
+1. **Start:** `#!/bin/zsh`, then `emulate -L zsh` and `setopt err_exit no_unset pipe_fail`. Every side-effecting command goes through one helper, `run`, which prints `+ ${(q-)@}` (zsh's minimal single-quoting, so an argument with a space prints as `'autopilot agent'`; pre-flight F53) and executes it unless `--dry-run`. Every interactive command reads from `/dev/tty` (plan decision: under `curl | zsh`, standard input is the script itself).
 2. **System:** `sw_vers -productVersion` major ≥ 13, and `uname -m` is `arm64` or `x86_64`. Otherwise explain and exit 1.
 3. **Admin phase** (`id -Gn` contains `admin`):
    1. **Homebrew:** `command -v brew`. Missing → print Homebrew's official install line, `/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"`, and exit 1.
    2. **Tools:** `run brew install powershell` unless `brew list powershell` succeeds; `run brew install gh git colima docker ripgrep` for the formulae not yet listed.
    3. **Agent user:** if `dscl . -read /Users/agent` fails: `run sudo sysadminctl -addUser agent -fullName "autopilot agent" -password -` (the owner types the password; it is never stored).
    4. **Toolkit:**
-      - download `https://codeload.github.com/<owner>/autopilot/tar.gz/refs/heads/<ref>` over HTTPS into a `mktemp -d` folder;
-      - get the commit SHA with `curl -fsSL -H 'Accept: application/vnd.github.sha' https://api.github.com/repos/<owner>/autopilot/commits/<ref>` (plan decision);
+      - first get the commit SHA with `curl -fsSL -H 'Accept: application/vnd.github.sha' https://api.github.com/repos/<owner>/autopilot/commits/<ref>` (plan decision; this works for branches and tags);
+      - then download `https://codeload.github.com/<owner>/autopilot/tar.gz/<sha>` over HTTPS into a `mktemp -d` folder. The SHA URL works for `--ref v1` (a tag) as well as for branches, where `refs/heads/<ref>` would fail for tags (pre-flight F54);
       - `run sudo rm -rf <toolkit>`, `run sudo mkdir -p <toolkit> /usr/local/bin`, `run sudo tar -xzf <tgz> --strip-components 1 -C <toolkit>`;
       - write `<ref> <sha>` to `<toolkit>/VERSION` (through `sudo tee`);
       - `run sudo chown -R root:wheel <toolkit>` and `run sudo chmod -R go-w,a+rX <toolkit>`;
@@ -1243,12 +1311,14 @@ Behaviour (spec, "The one line", macOS):
    4. `run /usr/local/bin/autopilot setup` (with `< /dev/tty`), and exit with its code.
    The user phase never downloads or writes the toolkit.
 
-- [ ] **Step 1: Write the failing tests** (`tests/install-sh.Tests.ps1`). Each test runs `zsh install.sh --dry-run --ref main --owner tester` through `Start-Process` (or `Invoke-ApExternal`) with an environment of `PATH=<tests/stubs/install-sh>:/bin:/usr/bin`, `AUTOPILOT_INSTALL_KEEP_PATH=1` and `AUTOPILOT_TOOLKIT=<TestDrive folder>`. The stubs are small zsh scripts that print canned output chosen by env vars (for example `STUB_GROUPS='staff admin'`, `STUB_MACOS=14.5`, `STUB_USER_EXISTS=1`), and `sudo` appends its arguments to `$STUB_SUDO_LOG`.
+- [ ] **Step 1: Write the failing tests** (`tests/install-sh.Tests.ps1`). Each test runs `zsh install.sh --dry-run --ref main --owner tester` through `Start-Process` (or `Invoke-ApExternal`) with an environment of `PATH=<tests/stubs/install-sh>:/bin:/usr/bin`, `AUTOPILOT_INSTALL_KEEP_PATH=1`, `AUTOPILOT_TOOLKIT=<TestDrive folder>` and `HOME=<another TestDrive folder>` (so a real `~/.local/bin/claude` on the dev Mac can't hide the install line; pre-flight F52). The stubs are small zsh scripts that print canned output chosen by env vars (for example `STUB_GROUPS='staff admin'`, `STUB_MACOS=14.5`, `STUB_USER_EXISTS=1`, `STUB_NO_PWSH=1`), `brew --prefix` prints `/opt/homebrew`, `pwsh -v` prints a version (any other `pwsh` call prints nothing, so `powershell-yaml` counts as missing), and `sudo` appends its arguments to `$STUB_SUDO_LOG`.
   - `zsh -n install.sh` exits 0.
   - `pwsh tools/lint.ps1` exits 0.
-  - **Admin phase:** stdout has, in this order: `+ brew install powershell`, `+ brew install gh git colima docker ripgrep`, `+ sudo sysadminctl -addUser agent -fullName "autopilot agent" -password -`, `+ sudo chown -R root:wheel <toolkit>`, `+ sudo pwsh -c 'Install-Module powershell-yaml -Scope AllUsers -Force'`, `+ sudo pmset -a sleep 0 disksleep 0 autorestart 1`, then the "Log in as agent" line. Exit 0. **The sudo log is empty** (a dry run executes nothing).
+  - **Admin phase:** stdout has, in this order: `+ brew install powershell`, `+ brew install gh git colima docker ripgrep`, `+ sudo sysadminctl -addUser agent -fullName 'autopilot agent' -password -` (single quotes, as `${(q-)@}` prints them; pre-flight F53), `+ sudo chown -R root:wheel <toolkit>`, `+ sudo pwsh -c 'Install-Module powershell-yaml -Scope AllUsers -Force'`, `+ sudo pmset -a sleep 0 disksleep 0 autorestart 1`, then the "Log in as agent" line. Exit 0. **The sudo log is empty** (a dry run executes nothing).
   - No `brew` on `PATH` → exit 1, and the output contains `raw.githubusercontent.com/Homebrew/install`.
   - `STUB_MACOS=12.7` → exit 1, and the output mentions macOS 13.
+  - **Admin phase with `--ref v1`:** the download line holds `codeload.github.com/tester/autopilot/tar.gz/<sha from the curl stub>`, never `refs/heads` (pre-flight F54).
+  - **User phase with `STUB_NO_PWSH=1`:** exit 1 with "run the same line once more as an admin user" (pre-flight F52).
   - **User phase** (`STUB_GROUPS=staff`, current user `agent`, `VERSION` = `main abc123` in the TestDrive toolkit, no `claude` stub): stdout contains `+ /bin/zsh -c 'curl -fsSL https://claude.ai/install.sh | bash'`, then `+ /usr/local/bin/autopilot setup`.
   - `VERSION` = `v1 abc123` with `--ref main` → exit 1 with "run the same line once more as an admin user".
   - Current user isn't `agent` but `agent` exists → exit 1 with "log in as agent".
@@ -1266,28 +1336,29 @@ Behaviour (spec, "The one line", macOS):
 - Modify: `lib/platform/macos.ps1` (`Get-ApPlatformDoctorRows`)
 
 **Interfaces:**
-- Consumes: `Get-ApSetupSteps` (Check/Verify only), `Get-ApApplyPlan`, `Read-ApState`, `Invoke-ApExternalJson`, and the adapter functions `Get-ApSchedulerStatus`, `Get-ApScheduleChange`, `Test-ApDockerHost`, `Get-ApAlwaysOnStatus`, `Test-ApLoginSession`; and `Get-ApAgentShellSandboxSettings` (Task 12).
-- Produces: `Get-ApPlatformDoctorRows -Config -State` (adapter function; macOS rows below, in `lib/platform/macos.ps1`). `Invoke-ApDoctor` → exit code 0 only when every row is OK. `Get-ApDoctorRows` → `@(@{ Check; Ok:[bool]; Hint })`. Rows:
+- Consumes: `Get-ApSetupSteps` (Check/Verify only), `Get-ApApplyPlan`, `Read-ApState`, `Invoke-ApExternalJson`, `Test-ApConfig`, `Test-ApConfigOnline`, `Test-ApPlatformConfig`, and the adapter functions `Get-ApPlatformDefaults` (`DenyRulesHonoured`, `ModelPinning`, `AgentShellTool`), `Get-ApSchedulerStatus`, `Get-ApScheduleChange`, `Test-ApDockerHost`, `Get-ApAlwaysOnStatus`, `Test-ApLoginSession`, `Test-ApAgentUser`; and `Get-ApAgentShellSandboxSettings` (Task 12).
+- Produces: `Get-ApPlatformDoctorRows -Config -State` (adapter function; macOS rows below, in `lib/platform/macos.ps1`). `Get-ApDoctorRows` → `@(@{ Check; Ok:[bool]; Level='error'|'warning'; Hint })`. A not-OK row is an error unless it is marked as a warning below. `Invoke-ApDoctor` → exit code 0 when no **error** row is not OK; not-OK warning rows are shown with their hint but don't change the exit code (spec: `allow_public` and "use this account anyway" are warned in doctor; pre-flight F45). Rows:
   - every setup step's Check;
   - skipped steps from state;
-  - `useCurrentAccount` true → a not-OK row, "agent runs in your own account";
-  - the config validates (offline and online);
+  - `useCurrentAccount` true → a not-OK **warning** row, "agent runs in your own account" (pre-flight F45);
+  - the agent user: `Test-ApAgentUser` shows it exists, isn't an admin and is the current user, unless `useCurrentAccount` is set (pre-flight F63);
+  - the config validates (offline, online, and `Test-ApPlatformConfig`; pre-flight F47);
   - the apply plan is empty → hint `autopilot apply`;
   - the schedule entry is registered and loaded (`Get-ApSchedulerStatus`), and `Get-ApScheduleChange` is `$null` → hint `autopilot apply`;
   - runs are not paused: `state.paused` false; otherwise not OK, with the hint `autopilot resume` and the path of the last run log (`state.lastRun.log`);
   - the last run's exit status (`state.lastRun.exitCode`, or `LastExitStatus` from `Get-ApSchedulerStatus`); non-zero → not OK;
   - `Generated/run-prompt.md` exists → hint `autopilot apply`;
   - per repo: counts of `agent:failed` and stale `agent:working` (`gh issue list` / `gh pr list --label`);
-  - a public repo → not OK;
-  - deny rules honoured under `claude -p` (from spike item M5; if not → "enforcement is prompt-only");
+  - a public repo with `allow_public: true` → a not-OK **warning** row (pre-flight F45); a public repo without it already fails the config row;
+  - deny rules honoured under `claude -p`: `(Get-ApPlatformDefaults).DenyRulesHonoured` (spike item M5; if not → "enforcement is prompt-only") (pre-flight F7);
   - per repo: `RegistryText` present (hint `autopilot map <repo>`), `Read-ApRegistry` without errors, every registry path and card file exists;
-  - the agent definitions on disk match `New-ApPrompts().Agents` (hint `autopilot apply`), and model pinning works (spike item M3; if not → "all agents run on the run lead's model");
+  - the agent definitions on disk match `New-ApPrompts().Agents` (hint `autopilot apply`), and model pinning works: `(Get-ApPlatformDefaults).ModelPinning` (spike item M3; if not → "all agents run on the run lead's model") (pre-flight F7);
   - `Test-ApDockerHost` is OK as the agent user; per repo, the sandbox source is found (or `image: none` is shown as information) and `autopilot sandbox build` succeeds for the main clone;
   - the toolkit folder is **not** writable by the agent user. Plan decision: a probe write, the same on both OSes: try to create `<Toolkit>/.doctor-probe`; if that works, delete it and report not OK, "the agent could change its own sandbox wrapper";
-  - when `sandbox.agent_shell` is on: `srt` is available and Claude Code's sandbox settings match `Get-ApAgentShellSandboxSettings`;
+  - when `sandbox.agent_shell` is on: `(Get-ApPlatformDefaults).AgentShellTool` exists (macOS: `/usr/bin/sandbox-exec`, built in; there is no separate `srt` binary to look for on macOS; pre-flight F46), and Claude Code's sandbox settings match `Get-ApAgentShellSandboxSettings`;
   - the platform rows from `Get-ApPlatformDoctorRows -Config -State` (adapter function, same row shape). macOS, in this task:
     - the LaunchAgents `dev.autopilot.run` and `dev.autopilot.colima` are loaded;
-    - every field of `Get-ApAlwaysOnStatus` is true (hint: its `AdminCommand`);
+    - `SleepNever`, `AutoRestart` and `FastUserSwitching` of `Get-ApAlwaysOnStatus` are true (only the `[bool]` fields; pre-flight F44) (hint: its `AdminCommand`);
     - `Test-ApLoginSession` (hint: "keep `agent` logged in with fast user switching");
     - the toolkit folder and the launcher are owned by `root` (`stat -f %Su`);
     - **Review Focus 11:** `sandbox.agent_shell` resolves to on, and the sandbox settings deny `~/.colima/**`; otherwise not OK, "the agent's shell can reach the Docker socket".
@@ -1307,7 +1378,11 @@ Behaviour (spec, "The one line", macOS):
   - doctor never calls `Invoke-ApChange` or `Invoke-ApScheduleChange` (read-only);
   - `state.paused` true → not OK, with the `autopilot resume` hint;
   - macOS with `agent_shell: false` → the Docker-socket row is not OK;
-  - a toolkit folder in `TestDrive:` (writable) → not OK, and the probe file is gone afterwards.
+  - a toolkit folder in `TestDrive:` (writable) → not OK, and the probe file is gone afterwards;
+  - `useCurrentAccount` true, or a public repo with `allow_public: true`, with every other row OK → the warning row is shown, and the exit code is 0 (pre-flight F45);
+  - `agent_shell` on, with `AgentShellTool` present and no `srt` on `PATH` → that row is OK (pre-flight F46);
+  - a `Test-ApPlatformConfig` error → the config row is not OK (pre-flight F47);
+  - `Test-ApAgentUser` with `IsAdmin` true → not OK (pre-flight F63).
 - [ ] **Step 2: FAIL → Step 3: implement** (wire `doctor`) **→ Step 4: PASS.**
 - [ ] **Step 5: Commit.** `feat: autopilot doctor`
 
@@ -1343,18 +1418,20 @@ Behaviour (spec, "The one line", macOS):
 - Create: `lib/cmd-map.ps1`, `tests/cmd-map.Tests.ps1`
 
 **Interfaces:**
-- Consumes: `New-ApPrompts().Mapper`, `Read-ApRegistry`, `Get-ApRepoSnapshot` (only for `RegistryText`), `Invoke-ApExternal`, and from Task 14A `Invoke-ApExternalStreaming`, `$ApClaudeHeadlessArgs` and `Get-ApClaudeAuthEnv`.
+- Consumes: `New-ApPrompts().Mapper`, `Read-ApRegistry`, `Get-ApRepoSnapshot` (only for `RegistryText`), `Invoke-ApExternal`, `Get-ApWorktreePath` (Task 7), `Invoke-ApSandboxBuild` (Task 7C), `Invoke-ApExternalStreaming` (Task 7C), and from Task 14A `$ApClaudeHeadlessArgs` and `Get-ApClaudeAuthEnv`.
 - Produces: `Invoke-ApMap -Repo <string> [-Refresh]` → exit code.
   1. If the registry already exists on the default branch and `-Refresh` isn't given → print "already mapped; use --refresh to propose updates", exit 0.
-  2. In the clone: fetch, then check out a new `<branch_prefix>knowledge-map` from the default branch (if the branch exists, add a `-<yyyyMMdd>` suffix).
-  3. Run Claude non-interactively in the clone: `claude -p <mapper prompt> --model <models.mapper>` plus `$ApClaudeHeadlessArgs` (spike item M2), with `-Environment (Get-ApClaudeAuthEnv)`, through `Invoke-ApExternalStreaming`. It streams the output to the console and the log, redacted.
-  4. **Verify, deterministically:** `features.yaml` parses with `Read-ApRegistry` without errors; every path matches at least one file; every card file exists; `git diff --name-only` touches only `CLAUDE.md`, `features.yaml`, `<cards_dir>/**` and `.autopilot/Dockerfile` (the last only when the repo had no Dockerfile and no `.devcontainer/`). If a Dockerfile was drafted, `autopilot sandbox build` must succeed on it. If any check fails → print the errors, leave the branch for inspection, exit 1.
+  2. In the main clone, only fetch. Then create a **worktree** for a new branch `<branch_prefix>knowledge-map` from the default branch (if the branch exists, add a `-<yyyyMMdd>` suffix): `git worktree add -b <branch> <Get-ApWorktreePath -Branch <branch>> origin/<default>`. The main clone stays on the default branch and is never edited (spec, "Worktrees"; pre-flight F48).
+  3. Run Claude non-interactively in that worktree: `claude -p <mapper prompt> --model <models.mapper>` plus `$ApClaudeHeadlessArgs` (spike item M2), with `-Environment (Get-ApClaudeAuthEnv)`, through `Invoke-ApExternalStreaming`. It streams the output to the console and the log, redacted.
+  4. **Verify, deterministically:** `features.yaml` parses with `Read-ApRegistry` without errors; every path matches at least one file; every card file exists; after `git add -A`, `git diff --cached --name-only` (which, unlike `git diff --name-only`, lists new untracked files) touches only `CLAUDE.md`, `features.yaml`, `<cards_dir>/**` and `.autopilot/Dockerfile` (the last only when the repo had no Dockerfile and no `.devcontainer/`) (pre-flight F49). If a Dockerfile was drafted, `Invoke-ApSandboxBuild -Repo <repo> -WorktreePath <worktree>` must succeed on it. That's the function behind the CLI; `autopilot sandbox build` takes only a queue item id (pre-flight F50). If any check fails → print the errors, leave the branch for inspection, exit 1.
   5. Commit (with the `Autopilot-Run: map-<timestamp>` trailer), push the branch, then open a PR titled "autopilot: knowledge layer" with `reviewers` requested and a body explaining that the owner's edits win. Print the PR URL.
 
 - [ ] **Step 1: Write the failing tests** with mocked `claude`, `git` and `gh`:
   - an existing registry without `-Refresh` → no `claude` call;
   - mapper output with a registry path that doesn't exist → exit 1, and no push;
-  - mapper output touching `src/app.ts` → exit 1 (it may only write the knowledge files);
+  - mapper output touching `src/app.ts` → exit 1 (it may only write the knowledge files); the same for a **new, untracked** `src/new.ts` (pre-flight F49);
+  - no `git checkout` or `git switch` runs in the main clone; the work happens in a `git worktree add` path under `.wt/` (pre-flight F48);
+  - a drafted Dockerfile → one `Invoke-ApSandboxBuild` call with the worktree path, and no `autopilot sandbox build` CLI call (pre-flight F50);
   - the happy path → exactly one `gh pr create`, with the reviewers;
   - the `claude` call includes `--model opus` by default.
 - [ ] **Step 2: FAIL → Step 3: implement** (wire `map` into `Invoke-ApCli`) **→ Step 4: PASS.**
@@ -1474,7 +1551,7 @@ git commit -m "docs: Windows spike results for Cloudroom, Claude Code and loops"
 **Interfaces:**
 - Produces the Task 1 adapter functions for Windows (same names and shapes as macOS):
   - `Get-ApPlatformPaths` → `DataDir` = `Join-Path $env:USERPROFILE '.autopilot'`; `ToolkitDir` = `Join-Path $env:ProgramFiles 'autopilot'`; `LauncherPath` = `$null` (the toolkit folder is on the machine PATH); `DefaultWorkspace` = `C:\agent\repos`; `TempDir` = `$env:TEMP`; `ClaudeSettingsPath` = `Join-Path $env:USERPROFILE '.claude\settings.json'`; `SecretReadDenyPaths` = `~/.config/gh`, `%APPDATA%\GitHub CLI`, `~/.claude*`, `~/.ssh`.
-  - `Get-ApPlatformDefaults` → `AgentShell=$false` (alpha); `AgentShellSupported` from spike W15; `DenyCommands=@('docker','wsl')`; `ExtraSandboxDenyPaths=@()`; `RequiredTools=@('git','gh','claude','pwsh','docker')`.
+  - `Get-ApPlatformDefaults` → `AgentShell=$false` (alpha); `AgentShellSupported` from spike W15; `UseSetupToken=$false` (pre-flight F6); `DenyRulesHonoured` (W7) and `ModelPinning` (W12) from the spike, `$false` until then (pre-flight F7); `DenyCommands=@('docker','wsl')`; `ExtraSandboxDenyPaths=@()`; `RequiredTools=@('git','gh','claude','pwsh','docker')`.
   - `Get-ApDockerContext` → `@{ Name='desktop-linux'; Socket='//./pipe/docker_engine'; Env=@{} }`.
 - No core file changes.
 

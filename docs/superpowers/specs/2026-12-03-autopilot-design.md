@@ -267,7 +267,7 @@ The steps and their pattern are the same on both OSes; what a step checks and do
 | 3 | Tools | `git`, `gh`, `claude`, `pwsh`, `docker`, `colima`, `rg` on PATH | Homebrew (admin phase) for PowerShell 7, Git, GitHub CLI, Colima, the Docker CLI and ripgrep; Anthropic's native installer for Claude Code (user phase of `install.sh`) | Version commands succeed |
 | 4 | GitHub sign-in | `gh auth status` OK, and can read each configured repo | Explain the fine-grained PAT: which repos, and the exact permission list from Constraints (plus Administration when `protect_main_on_github` is on), open the token page in the browser, run `gh auth login --with-token` reading from a hidden prompt | `gh repo view` for each repo |
 | 5 | Claude sign-in | Claude Code reports signed in (command: spike M1) | Start the interactive sign-in and wait. If spike M1 showed the Keychain login fails from a LaunchAgent: also run `claude setup-token` and store the token in the agent user's login Keychain (see "Platform layer") | Status OK |
-| 6 | Docker host | Colima runs for the agent user; the LaunchAgent `dev.autopilot.colima` is loaded | Write and load `dev.autopilot.colima`, which runs `colima start --cpu 4 --memory 8 --mount-type virtiofs` at login; wait until it answers | `docker info` answers as the agent user |
+| 6 | Docker host | Colima runs for the agent user; the LaunchAgent `dev.autopilot.colima` is loaded | Write and load `dev.autopilot.colima`, which runs `colima start -f --vm-type vz --cpu 4 --memory 8 --mount-type virtiofs` at login (foreground, with `KeepAlive`; pre-flight F41); wait until it answers | `docker info` answers as the agent user |
 | 7 | Always on | `pmset` shows `sleep 0` and `autorestart 1`; fast user switching on | Done in the admin phase (`sudo pmset -a sleep 0 disksleep 0 autorestart 1`); the user phase only prints that command if it's missing. **Staying logged in, and automatic login after a restart, are guided only**: show the steps, never set them silently | Settings read back |
 | 8 | Config | `config.yaml` exists and is valid | Copy the template, open it in TextEdit, wait for the user to save and quit, then validate | Validation passes |
 | 9 | Apply | — | Run `autopilot apply` (this also loads the LaunchAgent `dev.autopilot.run`) | See apply |
@@ -393,7 +393,7 @@ rules:
 
 **The human expert decides (owner's decision).** The agent's job ends at a ready PR: it opens or updates the PR, labels it `agent:done`, and **requests review from `reviewers`**. The technical expert reviews it, asks for changes (which the agent picks up through `fix_review_comments`) or makes them, and merges. Agent merging stays off by default (`merge.allowed: false`).
 
-Per-repo overrides are allowed for `jobs`, `merge`, `allow_public` and `sandbox`. They deep-merge over the defaults.
+Per-repo overrides are allowed for `jobs`, `merge`, `allow_public` and `sandbox`. They deep-merge over the defaults. The exception is `sandbox.agent_shell`, which is top-level only, because it controls one user-level Claude Code settings block (pre-flight F35).
 
 **Always on, not configurable:** never push to `main` and never force-push.
 
@@ -609,11 +609,11 @@ Off until spike item M4 (W13 on Windows) is confirmed.
 Code from a repo is untrusted: a test, an install script or a dependency's post-install hook can do anything the agent user can. So that code never runs directly on the computer. There are two layers.
 
 **Docker host per platform.** The `docker run` argument list below is identical on both OSes; only the host that answers `docker` differs.
-- **macOS (built now): Colima.** Headless, per user, no Docker Desktop GUI or licence; the `docker` CLI comes from Homebrew. It runs for the agent user: `colima start --cpu 4 --memory 8 --mount-type virtiofs`, started at login by the LaunchAgent `dev.autopilot.colima`. Plan decision: it also passes `--mount <workspace>:w`, so the Colima VM sees only the workspace, not the rest of the agent user's home (spike M6 confirms it). Its socket is `~/.colima/default/docker.sock`.
+- **macOS (built now): Colima.** Headless, per user, no Docker Desktop GUI or licence; the `docker` CLI comes from Homebrew. It runs for the agent user: `colima start -f --vm-type vz --cpu 4 --memory 8 --mount-type virtiofs`, started at login by the LaunchAgent `dev.autopilot.colima` with `KeepAlive`. It runs in the foreground, as Homebrew's own colima service does, so launchd doesn't kill the VM's processes when the start command exits; `virtiofs` needs the `vz` VM type (pre-flight F41). Plan decision: it also passes `--mount <workspace>:w`, so the Colima VM sees only the workspace, not the rest of the agent user's home (spike M6 confirms it). Its socket is `~/.colima/default/docker.sock`.
 - **Windows (layer, later): Docker Desktop** with the WSL2 backend, machine-wide, with the agent user in `docker-users`.
 
 **Layer 1: Docker for builds and tests (`autopilot sandbox`, always on unless `sandbox.image: none`).**
-- **One image per repo.** It's built from `.autopilot/Dockerfile`, or from the repo's `.devcontainer/` setup, and tagged `autopilot/<owner>__<repo>:<hash>`. The hash covers the Dockerfile and lockfiles, so the image is rebuilt only when they change. The first `sandbox run` after a change builds it.
+- **One image per repo.** It's built from `.autopilot/Dockerfile`, or from the repo's `.devcontainer/` setup, and tagged `autopilot/<owner>__<repo>:<hash>`, with `<owner>__<repo>` lowercased, because Docker image names must be lowercase (pre-flight F29). A devcontainer that names an `image` uses that image as it is, with no build (pre-flight F31). The hash covers the Dockerfile and lockfiles, so the image is rebuilt only when they change. The first `sandbox run` after a change builds it.
 - **One command the agent may use:** `autopilot sandbox run --item <run-id>/<item> -- <setup|test|build|cmd...>`. It resolves the item's worktree itself; the agent can't pass a path or Docker flags. It runs `docker run` with fixed settings:
   - `--rm`, `--init`, the worktree mounted read-write at `/work`, and a per-repo named volume for the package cache (npm, pip and so on) so reinstalls are fast;
   - nothing else from the computer is mounted (never the Docker socket, never the user profile), and no environment variables are passed in;
@@ -640,10 +640,10 @@ Code from a repo is untrusted: a test, an install script or a dependency's post-
   - **macOS:** `srt` uses Seatbelt (`sandbox-exec`), which is mature.
   - **Windows (layer, later):** `srt` runs them as a separate `srt-sandbox` account behind a firewall rule, with file access limited by permissions. Its Windows support is **alpha**.
 - When on, `apply` writes the sandbox settings into the agent user's Claude Code settings:
-  - **writes** allowed only in the item's worktree and the temp folder;
+  - **writes** allowed only in the worktrees (`<workspace>/**/.wt/**`) and the temp folder. That is every worktree, not just the current item's, because there is one user-level settings file shared by all workers; `autopilot scope` still catches stray files at PR time (pre-flight F34);
   - **reads denied** for credential stores, from the platform's `SecretReadDenyPaths` (macOS: `~/.config/gh`, `~/.claude*`, `~/.ssh`, `~/Library/Keychains`);
   - on macOS, **all access denied** to `~/.colima/**` (the Docker socket);
-  - **network** limited to the package registries the repos need.
+  - **network** limited to a fixed list of package registries (`registry.npmjs.org`, `pypi.org`, `files.pythonhosted.org`; no config key; pre-flight F33).
   `git`, `gh` and `autopilot` run outside it (exact settings keys and `excludedCommands`: spike item M7 / W15).
 - **Known Windows gaps,** from its README (Windows layer, later):
   - tools that use Windows' own TLS stack (Schannel) can't do HTTPS inside it;
@@ -694,13 +694,13 @@ Runs every setup step's **Check** and Verify without changing anything, plus:
 - the agent definitions in `~/.claude/agents/` match `models`
 - open lanes: in-flight stories with their touch sets, and stories waiting on a lane or a dependency
 - Docker answers as the agent user, each repo's sandbox image builds (or `image: none` is shown), and the toolkit folder isn't writable by the agent user
-- when `sandbox.agent_shell` is on: `srt` is installed and Claude Code's sandbox settings match the config
+- when `sandbox.agent_shell` is on: the platform's sandbox backend is present (macOS: Seatbelt's `/usr/bin/sandbox-exec`, built in; Windows: `srt`) and Claude Code's sandbox settings match the config (pre-flight F46)
 - platform rows:
   - **macOS:** the LaunchAgents `dev.autopilot.run` and `dev.autopilot.colima` are loaded (`launchctl print`); Colima is running; `pmset` shows `sleep 0` and `autorestart 1`; the agent user has a login session; the agent's shell can't reach `~/.colima/default/docker.sock` (Layer 2 settings deny `~/.colima/**`); the toolkit and launcher are owned by root
   - **Windows (layer, later):** Cloudroom is signed in and starts at sign-in; Docker Desktop answers; the agent user is in `docker-users`; AC standby is 0
 - worktrees: count per repo, and any left over from merged or closed PRs
 
-Prints a ✓/✗ table with a one-line fix hint for each ✗. Exit code 0 when all ✓.
+Prints a ✓/✗ table with a one-line fix hint for each ✗. Exit code 0 when every error-level row is ✓. Warning-level rows, such as a public repo with `allow_public: true` or "use this account anyway", are shown with their hint but don't change the exit code (pre-flight F45).
 
 ### `autopilot test [repo]`
 
