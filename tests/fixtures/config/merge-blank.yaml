@@ -1,0 +1,2 @@
+version: 1
+merge: { allowed: true, require_label: , require_green_ci: }

@@ -50,6 +50,19 @@ Describe 'Read-ApConfig' {
     $c.schedule.every | Should -BeNullOrEmpty
     Test-ApConfig $c | Where-Object Level -eq 'error' | Should -BeNullOrEmpty
   }
+  It 'clears the default between when at is set' {
+    $c = Load 'at-late'
+    $c.schedule.between | Should -BeNullOrEmpty
+    Test-ApConfig $c | Where-Object Level -eq 'error' | Should -BeNullOrEmpty
+  }
+  It 'keeps defaults for sections left empty' {
+    $c = Load 'empty-section'
+    $c.enforcement.claude_deny_rules | Should -BeTrue
+    $c.schedule.every | Should -Be '15m'
+    $c.run.parallel_lanes | Should -Be 1
+    $c.sandbox.image | Should -Be 'auto'
+    Test-ApConfig $c | Where-Object Level -eq 'error' | Should -BeNullOrEmpty
+  }
   It 'turns unquoted pause dates into strings' { (Load 'pause-date').schedule.pause | Should -Be @('2026-12-24') }
   It 'reports a missing version, not the default' { (Load 'no-version').version | Should -BeNullOrEmpty }
   It 'throws ApConfigError naming a line on a YAML syntax error' {
@@ -129,6 +142,8 @@ Describe 'Test-ApConfig errors' {
     @{ name = 'shell-maybe';               path = 'sandbox.agent_shell' }
     @{ name = 'repo-shell';                path = 'repos[0].sandbox.agent_shell' }
     @{ name = 'bad-engine';                path = 'engine' }
+    @{ name = 'merge-blank';               path = 'merge' }
+    @{ name = 'at-outside-between';        path = 'schedule.at' }
   ) {
     (Issues $name).Path | Should -Contain $path
   }

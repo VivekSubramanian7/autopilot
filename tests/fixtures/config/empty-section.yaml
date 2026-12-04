@@ -1,0 +1,6 @@
+version: 1
+enforcement:
+  # claude_deny_rules: true
+schedule:
+sandbox:
+run:

@@ -1,0 +1,4 @@
+version: 1
+schedule:
+  between: "08:00-20:00"
+  at: ["07:00", "22:30"]

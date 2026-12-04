@@ -131,14 +131,22 @@ function Read-ApConfig {
     throw (New-ApError -Id 'ApConfigError' -Message "Cannot read ${Path}: the top level must be a map of settings.")
   }
 
-  $config = Merge-ApHashtable -Base (Get-ApDefaultConfig) -Override $user
+  # A section left empty (all children commented out) parses as $null; keep the default map instead of replacing it.
+  $defaults = Get-ApDefaultConfig
+  $clean = [ordered]@{}
+  foreach ($k in $user.Keys) {
+    if ($null -eq $user[$k] -and $defaults[$k] -is [System.Collections.IDictionary]) { continue }
+    $clean[$k] = $user[$k]
+  }
+  $config = Merge-ApHashtable -Base $defaults -Override $clean
   if (-not $user.Contains('version')) { $config['version'] = $null }   # a missing version must be reported, not defaulted
 
-  $sched = $user['schedule']
+  $sched = $clean['schedule']
   if ($sched -is [System.Collections.IDictionary]) {
-    # `at` replaces `every`: the default interval must not collide with the owner's exact times.
-    if (-not $sched.Contains('every') -and $sched['at'] -is [System.Collections.IList] -and $sched['at'].Count -gt 0) {
-      $config['schedule']['every'] = $null
+    # `at` replaces `every` and the default `between`: neither default may collide with the owner's exact times.
+    if ($sched['at'] -is [System.Collections.IList] -and $sched['at'].Count -gt 0) {
+      if (-not $sched.Contains('every')) { $config['schedule']['every'] = $null }
+      if (-not $sched.Contains('between')) { $config['schedule']['between'] = $null }
     }
     if ($config['schedule']['pause'] -is [System.Collections.IList]) {
       $config['schedule']['pause'] = @($config['schedule']['pause'] | ForEach-Object { if ($_ -is [datetime]) { $_.ToString('yyyy-MM-dd') } else { $_ } })
@@ -269,6 +277,11 @@ function Test-CfgSchedule {
       foreach ($t in $at) {
         if ($t -isnot [string] -or $t -notmatch '^([01]\d|2[0-3]):[0-5]\d$') {
           Add-CfgIssue $Issues 'error' 'schedule.at' "Bad time '$t'. Use 24-hour HH:MM in quotes, for example ""07:00""."
+        } elseif ($between -is [string] -and $between -match '^(\d{2}):00-(\d{2}):00$') {
+          $minutes = [int]$t.Substring(0, 2) * 60 + [int]$t.Substring(3, 2)
+          if ($minutes -lt [int]$Matches[1] * 60 -or $minutes -ge [int]$Matches[2] * 60) {
+            Add-CfgIssue $Issues 'error' 'schedule.at' "Time '$t' is outside schedule.between '$between', so that run would be skipped."
+          }
         }
       }
     }
@@ -321,11 +334,11 @@ function Test-CfgJobSet {
 function Test-CfgMerge {
   param($Issues, $M, [string]$Prefix)
   Test-CfgKeySet $Issues $M $script:ApConfigSections.merge "${Prefix}merge."
-  if ($M['allowed'] -eq $true -and [string]::IsNullOrEmpty([string]$M['require_label']) -and $M['require_green_ci'] -eq $false) {
+  if ($M['allowed'] -eq $true -and [string]::IsNullOrEmpty([string]$M['require_label']) -and -not ($M['require_green_ci'] -eq $true)) {
     Add-CfgIssue $Issues 'error' "${Prefix}merge" 'merge.allowed is true with no require_label and require_green_ci off. Autopilot refuses unconditional merging.'
   }
   foreach ($flag in 'allowed', 'only_agent_prs', 'require_green_ci') {
-    if ($null -ne $M[$flag] -and $M[$flag] -isnot [bool]) {
+    if ($M[$flag] -isnot [bool]) {
       Add-CfgIssue $Issues 'error' "${Prefix}merge.$flag" "merge.$flag must be true or false."
     }
   }
