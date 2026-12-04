@@ -1,0 +1,122 @@
+{
+  "Repo": "o/r",
+  "RegistryText": "features: []\n",
+  "RepoFiles": [
+    "src/m0/seed.ts",
+    "src/m1/seed.ts",
+    "src/m2/seed.ts",
+    "src/m3/seed.ts",
+    "src/m4/seed.ts",
+    "src/m5/seed.ts",
+    "src/m6/seed.ts",
+    "src/m7/seed.ts",
+    "src/m1/file1.ts",
+    "src/m3/file3.ts",
+    "lib/util4.ts",
+    "src/m5/file5.ts",
+    "src/m7/file7.ts",
+    "src/m1/file9.ts",
+    "lib/util9.ts",
+    "src/m3/file11.ts",
+    "src/m5/file13.ts",
+    "lib/util14.ts",
+    "src/m7/file15.ts",
+    "src/m1/file17.ts",
+    "src/m3/file19.ts",
+    "lib/util19.ts"
+  ],
+  "Issues": [
+    {
+      "Number": 11,
+      "Labels": [
+        "agent",
+        "agent:planned"
+      ],
+      "CreatedAt": "2026-12-01T09:00:00Z",
+      "Comments": [
+        {
+          "Body": "<!-- autopilot:plan -->\n```yaml\nstories:\n  - id: s1\n    title: story 0\n    priority: p1\n    size: s\n    touch:\n      - src/m0/**\n  - id: s2\n    title: story 1\n    priority: p0\n    size: s\n    touch:\n      - src/m1/file1.ts\n  - id: s3\n    title: story 2\n    priority: p2\n    size: s\n    touch:\n      - src/m2/**\n  - id: s4\n    title: story 3\n    priority: p1\n    size: s\n    touch:\n      - src/m3/file3.ts\n  - id: s5\n    title: story 4\n    priority: p0\n    size: s\n    touch:\n      - src/m4/**\n      - lib/*.ts\n```",
+          "Author": "bot",
+          "CreatedAt": "2026-12-01T09:05:00Z",
+          "NoteAttrs": {}
+        }
+      ]
+    },
+    {
+      "Number": 12,
+      "Labels": [
+        "agent",
+        "agent:planned"
+      ],
+      "CreatedAt": "2026-12-02T09:00:00Z",
+      "Comments": [
+        {
+          "Body": "<!-- autopilot:plan -->\n```yaml\nstories:\n  - id: s1\n    title: story 5\n    priority: p2\n    size: s\n    touch:\n      - src/m5/file5.ts\n  - id: s2\n    title: story 6\n    priority: p1\n    size: s\n    touch:\n      - src/m6/**\n  - id: s3\n    title: story 7\n    priority: p0\n    size: s\n    touch:\n      - src/m7/file7.ts\n  - id: s4\n    title: story 8\n    priority: p2\n    size: s\n    touch:\n      - src/m0/**\n  - id: s5\n    title: story 9\n    priority: p1\n    size: s\n    touch:\n      - src/m1/file9.ts\n      - lib/*.ts\n```",
+          "Author": "bot",
+          "CreatedAt": "2026-12-02T09:05:00Z",
+          "NoteAttrs": {}
+        }
+      ]
+    },
+    {
+      "Number": 13,
+      "Labels": [
+        "agent",
+        "agent:planned"
+      ],
+      "CreatedAt": "2026-12-03T09:00:00Z",
+      "Comments": [
+        {
+          "Body": "<!-- autopilot:plan -->\n```yaml\nstories:\n  - id: s1\n    title: story 10\n    priority: p0\n    size: s\n    touch:\n      - src/m2/**\n  - id: s2\n    title: story 11\n    priority: p2\n    size: s\n    touch:\n      - src/m3/file11.ts\n  - id: s3\n    title: story 12\n    priority: p1\n    size: s\n    touch:\n      - src/m4/**\n  - id: s4\n    title: story 13\n    priority: p0\n    size: s\n    touch:\n      - src/m5/file13.ts\n  - id: s5\n    title: story 14\n    priority: p2\n    size: s\n    touch:\n      - src/m6/**\n      - lib/*.ts\n```",
+          "Author": "bot",
+          "CreatedAt": "2026-12-03T09:05:00Z",
+          "NoteAttrs": {}
+        }
+      ]
+    },
+    {
+      "Number": 14,
+      "Labels": [
+        "agent",
+        "agent:planned"
+      ],
+      "CreatedAt": "2026-12-04T09:00:00Z",
+      "Comments": [
+        {
+          "Body": "<!-- autopilot:plan -->\n```yaml\nstories:\n  - id: s1\n    title: story 15\n    priority: p1\n    size: s\n    touch:\n      - src/m7/file15.ts\n  - id: s2\n    title: story 16\n    priority: p0\n    size: s\n    touch:\n      - src/m0/**\n  - id: s3\n    title: story 17\n    priority: p2\n    size: s\n    touch:\n      - src/m1/file17.ts\n  - id: s4\n    title: story 18\n    priority: p1\n    size: s\n    touch:\n      - src/m2/**\n  - id: s5\n    title: story 19\n    priority: p0\n    size: s\n    touch:\n      - src/m3/file19.ts\n      - lib/*.ts\n```",
+          "Author": "bot",
+          "CreatedAt": "2026-12-04T09:05:00Z",
+          "NoteAttrs": {}
+        }
+      ]
+    }
+  ],
+  "StoryPrs": [
+    {
+      "Number": 90,
+      "Issue": 14,
+      "StoryId": "s4",
+      "State": "open",
+      "IsDraft": false,
+      "HeadRef": "agent/issue-14-s4",
+      "Files": [
+        "src/m1/file999.ts"
+      ]
+    }
+  ],
+  "PullRequests": [
+    {
+      "Number": 91,
+      "HeadRef": "agent/issue-99-s1",
+      "Labels": [],
+      "Comments": [],
+      "Files": [
+        {
+          "Additions": 1,
+          "Deletions": 0,
+          "Path": "src/m6/extra.ts"
+        }
+      ]
+    }
+  ]
+}
