@@ -155,6 +155,7 @@ function Invoke-ApCli {
     Write-Error 'autopilot resume: usage: autopilot resume' -ErrorAction Continue
     return 1
   }
+  if ($Command -eq 'test') { return Invoke-ApCliWithOptions 'test' $Arguments @() @('repo') { param($o) Invoke-ApTest -Repo ([string]$o.repo) } }
   if ($Command -eq 'state') { return Invoke-ApStateCommand -Arguments $Arguments }
   if ($Command -eq 'queue') { return Invoke-ApCliQueue -Arguments $Arguments }
   if ($Command -eq 'plan') { return Invoke-ApCliPlan -Arguments $Arguments }
