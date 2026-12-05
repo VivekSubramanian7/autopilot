@@ -128,6 +128,11 @@ function Invoke-ApCli {
     foreach ($k in $ApCommands.Keys) { Write-Host ('  {0,-9}{1}' -f $k, $ApCommands[$k]) }
     return $(if ($Command -eq 'help') { 0 } else { 1 })
   }
+  if ($Command -eq 'setup') {
+    if ($Arguments.Count -eq 0) { return Invoke-ApSetup }
+    Write-Error 'autopilot setup: usage: autopilot setup' -ErrorAction Continue
+    return 1
+  }
   if ($Command -eq 'apply') {
     if ($Arguments.Count -eq 0) { return Invoke-ApApply }
     if ($Arguments.Count -eq 1 -and $Arguments[0] -ceq '--yes') { return Invoke-ApApply -Yes }

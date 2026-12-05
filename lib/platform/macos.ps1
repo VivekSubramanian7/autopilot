@@ -4,6 +4,8 @@ $ApAgentShellSupported = $true    # spike: M7 (controller ruling: on by default;
 $ApUseSetupToken       = $false   # M1
 $ApDenyRulesHonoured   = $false   # M5
 $ApModelPinning        = $false   # M3
+# The login Keychain item that holds the Claude token of the setup-token fallback (spike M1).
+$ApClaudeTokenService  = 'dev.autopilot.claude-token'
 
 function Get-ApPlatformPaths {
   [CmdletBinding()]
@@ -40,6 +42,10 @@ function Get-ApPlatformDefaults {
     DenyCommands           = @('docker', 'colima', 'limactl', 'launchctl', 'sudo')
     ExtraSandboxDenyPaths  = @('~/.colima/**')
     RequiredTools          = @('git', 'gh', 'claude', 'pwsh', 'docker', 'colima', 'rg')
+    # Anthropic's native installer for Claude Code, run interactively in the user phase (pre-flight F42).
+    ClaudeInstaller        = @{ Name = '/bin/zsh'; Arguments = @('-c', 'curl -fsSL https://claude.ai/install.sh | bash') }
+    # Stores the setup-token fallback's token. `-w` is last and has no value, so `security` itself prompts for the token.
+    ClaudeTokenStore       = @{ Name = 'security'; Arguments = @('add-generic-password', '-U', '-a', [Environment]::UserName, '-s', $ApClaudeTokenService, '-w') }
   }
 }
 
@@ -292,7 +298,7 @@ function Get-ApClaudeAuthEnv {
   param()
   if (-not (Get-ApPlatformDefaults).UseSetupToken) { return @{} }
   # Not Invoke-ApInteractive: the token is the output, and launchd gives no terminal.
-  $r = Invoke-ApExternal -Name 'security' -Arguments @('find-generic-password', '-a', [Environment]::UserName, '-s', 'dev.autopilot.claude-token', '-w')
+  $r = Invoke-ApExternal -Name 'security' -Arguments @('find-generic-password', '-a', [Environment]::UserName, '-s', $ApClaudeTokenService, '-w')
   $token = if ($r.ExitCode -eq 0) { ([string]$r.StdOut).Trim() } else { '' }
   if (-not $token) { throw (New-ApError -Id 'ApAuthError' -Message 'no Claude token in the Keychain; run `autopilot setup` (step 5)') }
   @{ CLAUDE_CODE_OAUTH_TOKEN = $token }
