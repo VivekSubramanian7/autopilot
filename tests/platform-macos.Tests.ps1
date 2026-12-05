@@ -154,14 +154,38 @@ Describe 'Invoke-ApScheduleChange and reload' -Skip:(-not $IsMacOS) {
     { Invoke-ApLaunchdReload -Label 'dev.autopilot.run' -PlistPath '/p' } | Should -Throw -ErrorId 'ApExternalError'
     @($script:Calls | Where-Object { $_ -like '*bootstrap*' }).Count | Should -Be 0
   }
-  It 'Remove-ApSchedule boots out and deletes only its own plist' {
-    Mock Get-ApLaunchAgentsDir -ModuleName Autopilot { $script:Agents }
-    New-Item -ItemType Directory -Path $script:Agents | Out-Null
-    foreach ($n in 'dev.autopilot.run.plist', 'com.example.other.plist') { [IO.File]::WriteAllText((Join-Path $script:Agents $n), 'x') }
-    Remove-ApSchedule
-    Test-Path (Join-Path $script:Agents 'dev.autopilot.run.plist') | Should -BeFalse
-    Test-Path (Join-Path $script:Agents 'com.example.other.plist') | Should -BeTrue
-    $script:Calls | Should -Contain 'launchctl bootout gui/501/dev.autopilot.run'
+  Context 'Remove-ApSchedule' {
+    BeforeEach {
+      Mock Get-ApLaunchAgentsDir -ModuleName Autopilot { $script:Agents }
+      New-Item -ItemType Directory -Path $script:Agents | Out-Null
+      foreach ($n in 'dev.autopilot.run.plist', 'com.example.other.plist') { [IO.File]::WriteAllText((Join-Path $script:Agents $n), 'x') }
+    }
+    It 'boots out a loaded job, waits, and deletes only its own plist' {
+      $script:PrintResults.Enqueue(0); $script:PrintResults.Enqueue(0)
+      Remove-ApSchedule
+      Test-Path (Join-Path $script:Agents 'dev.autopilot.run.plist') | Should -BeFalse
+      Test-Path (Join-Path $script:Agents 'com.example.other.plist') | Should -BeTrue
+      $script:Calls | Should -Be @('launchctl print gui/501/dev.autopilot.run', 'launchctl bootout gui/501/dev.autopilot.run', 'launchctl print gui/501/dev.autopilot.run', 'launchctl print gui/501/dev.autopilot.run')
+    }
+    It 'skips bootout when the job is not loaded, and still removes the file' {
+      Remove-ApSchedule
+      $script:Calls | Should -Be @('launchctl print gui/501/dev.autopilot.run')
+      Test-Path (Join-Path $script:Agents 'dev.autopilot.run.plist') | Should -BeFalse
+      Test-Path (Join-Path $script:Agents 'com.example.other.plist') | Should -BeTrue
+    }
+    It 'throws and keeps the plist when bootout never finishes' {
+      1..40 | ForEach-Object { $script:PrintResults.Enqueue(0) }
+      { Remove-ApSchedule } | Should -Throw -ErrorId 'ApExternalError'
+      Test-Path (Join-Path $script:Agents 'dev.autopilot.run.plist') | Should -BeTrue
+    }
+    It 'propagates a delete failure' {
+      Mock Remove-Item -ModuleName Autopilot { throw 'permission denied' }
+      { Remove-ApSchedule } | Should -Throw '*permission denied*'
+    }
+    It 'does nothing when there is no plist and no job' {
+      Remove-Item (Join-Path $script:Agents 'dev.autopilot.run.plist')
+      { Remove-ApSchedule } | Should -Not -Throw
+    }
   }
 }
 

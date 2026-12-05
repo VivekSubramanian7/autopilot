@@ -148,20 +148,22 @@ function Get-MacLaunchctlPrint([string]$Label) {
   Invoke-MacLaunchctl @('print', "gui/$(Get-MacUid)/$Label")
 }
 
+# bootout is asynchronous: run it (exit code ignored), then wait until `launchctl print` fails. Throws if the job is still loaded after 10 s.
+function Invoke-MacBootout([string]$Target) {
+  [void](Invoke-MacLaunchctl @('bootout', $Target))
+  for ($i = 0; $i -lt 20; $i++) {
+    if ((Invoke-MacLaunchctl @('print', $Target)).ExitCode -ne 0) { return }
+    Start-Sleep -Milliseconds 500
+  }
+  throw (New-ApError -Id 'ApExternalError' -Message "launchctl bootout $Target did not finish within 10 seconds.")
+}
+
 function Invoke-ApLaunchdReload {
   [CmdletBinding()]
   param([Parameter(Mandatory)][string]$Label, [Parameter(Mandatory)][string]$PlistPath)
   $uid = Get-MacUid
   $target = "gui/$uid/$Label"
-  if ((Invoke-MacLaunchctl @('print', $target)).ExitCode -eq 0) {
-    [void](Invoke-MacLaunchctl @('bootout', $target))   # exit code ignored
-    # bootout is asynchronous: wait until the job is gone.
-    $gone = $false
-    for ($i = 0; $i -lt 20 -and -not $gone; $i++) {
-      if ((Invoke-MacLaunchctl @('print', $target)).ExitCode -ne 0) { $gone = $true } else { Start-Sleep -Milliseconds 500 }
-    }
-    if (-not $gone) { throw (New-ApError -Id 'ApExternalError' -Message "launchctl bootout $target did not finish within 10 seconds.") }
-  }
+  if ((Invoke-MacLaunchctl @('print', $target)).ExitCode -eq 0) { Invoke-MacBootout $target }
   $r = Invoke-MacLaunchctl @('bootstrap', "gui/$uid", $PlistPath)
   if ($r.ExitCode -eq 5) { Start-Sleep -Seconds 1; $r = Invoke-MacLaunchctl @('bootstrap', "gui/$uid", $PlistPath) }   # I/O error right after bootout
   if ($r.ExitCode -ne 0) {
@@ -223,9 +225,10 @@ function Invoke-ApScheduleChange {
 function Remove-ApSchedule {
   [CmdletBinding()]
   param()
-  $uid = Get-MacUid
-  [void](Invoke-MacLaunchctl @('bootout', "gui/$uid/$ApRunLabel"))   # not loaded is fine
-  Remove-Item -LiteralPath (Get-MacRunPlistPath) -Force -ErrorAction SilentlyContinue
+  $target = "gui/$(Get-MacUid)/$ApRunLabel"
+  if ((Invoke-MacLaunchctl @('print', $target)).ExitCode -eq 0) { Invoke-MacBootout $target }
+  $path = Get-MacRunPlistPath
+  if (Test-Path -LiteralPath $path -PathType Leaf) { Remove-Item -LiteralPath $path -Force -ErrorAction Stop }
 }
 
 # `launchctl print` shows "last exit code = <n>" (older macOS: "last exit status = <n>"); "(never exited)" or no line means it never ran.
