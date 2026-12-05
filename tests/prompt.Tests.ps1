@@ -392,7 +392,7 @@ Describe 'Task 12 rulings 3: agents reach GitHub only through autopilot commands
       $bad | Should -BeNullOrEmpty -Because 'every git command must start with git -C <worktree>'
     }
     Assert-Has $p.Worker 'Always pass `-C <worktree>`'
-    Assert-Has $p.Agents['explorer'] 'git -C <worktree>'
+    Assert-Has $p.Planner 'git` command takes `-C <worktree>`'
   }
   It 'worker: update_from_main merges origin/<base> that prepare already fetched' {
     Assert-Has $m.Worker '`autopilot worktree prepare` already fetched `origin/<base branch>`'

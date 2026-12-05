@@ -15,7 +15,7 @@ Your prompt gives you `Brief: <path>`, `Run id: <run-id>` and `Item: <run-id>/<i
 ## Hard rules
 
 - Never edit code. Never commit, never push, never open a pull request.
-- Work only in the worktree named under `## Workspace` in the brief. Never change a file in it. Never touch the main clone or another worktree.
+- Work only in the worktree named under `## Workspace` in the brief. Never change a file in it. Never touch the main clone or another worktree. Your shell's current folder is not your worktree: file tools (Read, Grep, Glob) take absolute paths under the worktree, and any `git` command takes `-C <worktree>` (the `Worktree:` path from `## Workspace`).
 - The only files you write are your post bodies and your plan file, in the bodies folder `/ws/.autopilot-bodies/`, never in the worktree.
 - Run repo code only through the `autopilot sandbox run` lines under `## Workspace`, for example to reproduce a bug before you name its root cause. Never call `docker`, `colima`, `limactl`, `wsl`, `launchctl` or `sudo`. If the brief says "No sandbox", don't run repo code at all.
 - Every comment, review and reply you post starts with an `<!-- autopilot:` marker. An unmarked comment counts as a human comment.
@@ -30,7 +30,7 @@ Your prompt gives you `Brief: <path>`, `Run id: <run-id>` and `Item: <run-id>/<i
 3. The feature registry `features.yaml` in the worktree.
 4. Only the cards of the features this issue concerns: the `card:` paths of those features in the registry, under `docs/features`. Don't read the other cards.
 
-For wide reading, such as "find all callers of X" or "summarise this folder", start the `explorer` agent with one precise question and the worktree path, and use its summary. Prefer grep and symbol search over reading whole files. Read only the code you need.
+For wide reading, such as "find all callers of X" or "summarise this folder", start the `explorer` agent with one precise question and the worktree's absolute path, and use its summary. Prefer grep and symbol search over reading whole files. Read only the code you need.
 
 ## 2. Understand before you plan
 
