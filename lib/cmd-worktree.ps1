@@ -12,34 +12,11 @@ function Test-WtRef([string]$Clone, [string]$Ref) {
   (Invoke-ApExternal -Name 'git' -Arguments @('-C', $Clone, 'rev-parse', '--verify', '--quiet', $Ref)).ExitCode -eq 0
 }
 
-# Host git calls that run inside a worktree. The sandbox can write the worktree's .git, so never let its config run code.
-function Get-WtHardGit([string]$Path) { @('-C', $Path, '-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null') }
-
-# Why an existing worktree folder must not be reused, or $null when it is the clone's own registered worktree. Nothing here runs git
-# inside the worktree. Paths are compared by real path (git prints real paths; /var is a symlink on macOS).
-function Get-WtUntrustedReason([string]$Clone, [string]$Path) {
-  $real = try { Resolve-ApPathManual $Path } catch { return "$Path cannot be resolved" }
-  $list = Invoke-WtGit @('-C', $Clone, 'worktree', 'list', '--porcelain')
-  $listed = @(([string]$list.StdOut -split '\r?\n') | Where-Object { $_ -cmatch '^worktree ' } | ForEach-Object { $_.Substring(9) } |
-      ForEach-Object { try { Resolve-ApPathManual $_ } catch { $null } })
-  if ($listed -cnotcontains $real) { return "$Path is not a worktree registered by the clone" }
-  $dotGit = Join-Path $Path '.git'
-  $info = Get-Item -LiteralPath $dotGit -Force -ErrorAction SilentlyContinue
-  if (-not $info -or $info.PSIsContainer -or $info.LinkTarget) { return "$dotGit is not a regular file" }
-  if ((Get-Content -LiteralPath $dotGit -Raw) -cnotmatch '^gitdir:\s*(.+?)\s*$') { return "$dotGit has no gitdir line" }
-  $gitDir = $Matches[1]
-  try {
-    $expected = Resolve-ApPathManual (Join-Path $Clone ".git/worktrees/$(Split-Path -Leaf $gitDir)")
-    if ((Resolve-ApPathManual $gitDir) -cne $expected) { return "$dotGit points to '$gitDir', not into the clone's .git/worktrees" }
-  } catch { return "$dotGit points to '$gitDir', which cannot be resolved inside the clone" }
-  $null
-}
-
 # Brings a worktree on a branch up to origin/<branch> without losing work. Returns 0, or 5 when local and origin have diverged.
 # No origin/<branch> (never pushed): keep as is. Behind: fast-forward. Ahead: keep.
-function Update-WtBranch([string]$Clone, [string]$Path, [string]$Branch) {
+function Update-WtBranch([string]$Clone, [string]$Path, [string]$Branch, [string[]]$Hard) {
   if (-not (Test-WtRef $Clone "origin/$Branch")) { return 0 }
-  $hard = Get-WtHardGit $Path
+  $hard = $Hard
   $behind = Invoke-ApExternal -Name 'git' -Arguments ($hard + @('merge-base', '--is-ancestor', 'HEAD', "origin/$Branch"))
   if ($behind.ExitCode -eq 0) { [void](Invoke-WtGit ($hard + @('reset', '--hard', "origin/$Branch"))); return 0 }
   if ($behind.ExitCode -ne 1) { throw (New-ApError -Id 'ApExternalError' -Message (Protect-ApText "git merge-base exited $($behind.ExitCode): $($behind.StdErr.Trim())")) }
@@ -83,12 +60,14 @@ function Invoke-ApWorktreePrepareCommand {
 
     [void](Invoke-WtGit @('-C', $clone, 'fetch', '--prune'))
     if (Test-Path -LiteralPath $path) {
-      $untrusted = Get-WtUntrustedReason $clone $path
-      if ($untrusted) {
-        Write-Error "autopilot worktree: $untrusted; leaving it alone." -ErrorAction Continue
+      # Host git never reads the worktree's own .git (the sandbox can write it): the admin dir comes from the clone's back-pointer.
+      $admin = Get-WtAdminDir $clone $path
+      if (-not $admin) {
+        Write-Error "autopilot worktree: $path is not a worktree registered by the clone; leaving it alone." -ErrorAction Continue
         return 5
       }
-      $status = Invoke-WtGit ((Get-WtHardGit $path) + @('status', '--porcelain'))
+      $hard = Get-WtHardGit $admin $path
+      $status = Invoke-WtGit ($hard + @('status', '--porcelain'))
       if (([string]$status.StdOut).Trim()) {
         Write-Error "autopilot worktree: $path has uncommitted changes; leaving it alone." -ErrorAction Continue
         return 5
@@ -97,10 +76,10 @@ function Invoke-ApWorktreePrepareCommand {
         'fork' {
           [void](Invoke-WtGit @('-C', $clone, 'fetch', 'origin', "pull/$($full.Number)/head"))
           $sha = ([string](Invoke-WtGit @('-C', $clone, 'rev-parse', 'FETCH_HEAD')).StdOut).Trim()   # FETCH_HEAD is per clone, so pin it
-          [void](Invoke-WtGit ((Get-WtHardGit $path) + @('reset', '--hard', $sha)))
+          [void](Invoke-WtGit ($hard + @('reset', '--hard', $sha)))
         }
         # Fast-forward only; a never-pushed branch or local commits ahead of origin are kept (F26).
-        'branch' { $code = Update-WtBranch $clone $path $branch; if ($code) { return $code } }
+        'branch' { $code = Update-WtBranch $clone $path $branch $hard; if ($code) { return $code } }
       }
     } else {
       switch ($mode) {
@@ -112,7 +91,9 @@ function Invoke-ApWorktreePrepareCommand {
         default {
           if ($full.Kind -eq 'pr' -or (Test-WtRef $clone "refs/heads/$branch")) {
             [void](Invoke-WtGit @('-C', $clone, 'worktree', 'add', $path, $branch))
-            $code = Update-WtBranch $clone $path $branch   # an existing local branch may be stale
+            $admin = Get-WtAdminDir $clone $path
+            if (-not $admin) { throw (New-ApError -Id 'ApWorktreeError' -Message "The new worktree $path is not registered by the clone.") }
+            $code = Update-WtBranch $clone $path $branch (Get-WtHardGit $admin $path)   # an existing local branch may be stale
             if ($code) { return $code }
           }
           elseif (Test-WtRef $clone "origin/$branch") { [void](Invoke-WtGit @('-C', $clone, 'worktree', 'add', '-b', $branch, $path, "origin/$branch")) }

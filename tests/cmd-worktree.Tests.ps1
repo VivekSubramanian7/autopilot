@@ -10,17 +10,28 @@ BeforeAll {
     foreach ($k in $Extra.Keys) { $i[$k] = $Extra[$k] }
     $i
   }
-  # Makes an existing worktree folder the way git would (a .git file into <clone>/.git/worktrees/<name>); returns what `worktree list` prints for it.
+  # Makes an existing worktree folder and the clone's admin dir for it, the way git does (back-pointer file with the real path of <wt>/.git).
   function script:New-ExistingWt([string]$Ws, [string]$Name) {
     $wt = Join-Path $Ws "o__r/.wt/$Name"
-    $gd = Join-Path $Ws "o__r/.git/worktrees/$Name"
-    New-Item -ItemType Directory -Path $wt, $gd -Force | Out-Null
-    Set-Content (Join-Path $wt '.git') "gitdir: $gd" -NoNewline
-    "worktree $(Resolve-ApPathManual $wt)`nHEAD abc`ndetached`n"
+    New-Item -ItemType Directory -Path $wt -Force | Out-Null
+    New-WtAdmin $Ws $Name (Join-Path (Resolve-ApPathManual $wt) '.git')
+    Set-Content (Join-Path $wt '.git') "gitdir: $(Join-Path $Ws "o__r/.git/worktrees/$Name")" -NoNewline
   }
-  function script:Mock-WtList([string]$Text) {
-    $t = $Text
-    Mock Invoke-ApExternal -ModuleName Autopilot -MockWith ({ [pscustomobject]@{ ExitCode = 0; StdOut = $t; StdErr = '' } }.GetNewClosure()) -ParameterFilter { $Arguments -contains 'list' }
+  function script:New-WtAdmin([string]$Ws, [string]$Name, [string]$Pointer) {
+    $gd = Join-Path $Ws "o__r/.git/worktrees/$Name"
+    New-Item -ItemType Directory -Path $gd -Force | Out-Null
+    Set-Content (Join-Path $gd 'gitdir') $Pointer
+  }
+  # The mocked `worktree add` creates the folder and, like git, the clone's admin dir with its back-pointer.
+  function script:Mock-WtAdd([string]$Ws, [string]$Name) {
+    $made = Join-Path $Ws "o__r/.wt/$Name"
+    $ptr = Join-Path (Resolve-ApPathManual $Ws) "o__r/.wt/$Name/.git"
+    $gd = Join-Path $Ws "o__r/.git/worktrees/$Name"
+    Mock Invoke-ApExternal -ModuleName Autopilot -ParameterFilter { $Arguments -contains 'worktree' -and $Arguments -contains 'add' } -MockWith ({
+        New-Item -ItemType Directory -Path $made, $gd -Force | Out-Null
+        Set-Content (Join-Path $gd 'gitdir') $ptr
+        [pscustomobject]@{ ExitCode = 0; StdOut = ''; StdErr = '' }
+      }.GetNewClosure())
   }
   function script:Prepare([string]$Item = 'r1/1') {
     $all = @(Invoke-ApWorktreePrepareCommand -Item $Item 2>&1 6>&1)
@@ -55,11 +66,13 @@ Describe 'Invoke-ApWorktreePrepareCommand (mocked git)' {
     }
   }
   It 'adds a PR from the same repo on its head branch in pr-N' {
+    Mock-WtAdd $script:ws 'pr-7'
     Write-Queue (Q @{ kind = 'pr'; number = 7; storyId = $null; branch = 'feature/x' })
     (Prepare).Code | Should -Be 0
     Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 1 -Exactly -ParameterFilter { ($Arguments -join ' ') -like '-C */o__r worktree add */o__r/.wt/pr-7 feature/x' }
   }
   It 'adds a story PR on its story branch folder' {
+    Mock-WtAdd $script:ws 'agent-issue-12-s1'
     Write-Queue (Q @{ kind = 'pr'; number = 40 })
     (Prepare).Code | Should -Be 0
     Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 1 -Exactly -ParameterFilter { ($Arguments -join ' ') -like '-C */o__r worktree add */o__r/.wt/agent-issue-12-s1 agent/issue-12-s1' }
@@ -77,15 +90,15 @@ Describe 'Invoke-ApWorktreePrepareCommand (mocked git)' {
     Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 1 -Exactly -ParameterFilter { ($Arguments -join ' ') -like '-C */o__r worktree add --detach */o__r/.wt/_detached-r1-1 origin/main' }
   }
   It 'reuses a clean story worktree and resets it to origin/BRANCH when that exists' {
-    Mock-WtList (New-ExistingWt $script:ws 'agent-issue-12-s1')
+    New-ExistingWt $script:ws 'agent-issue-12-s1'
     Mock Invoke-ApExternal { [pscustomobject]@{ ExitCode = 0; StdOut = ''; StdErr = '' } } -ModuleName Autopilot -ParameterFilter { $Arguments -contains 'rev-parse' }
     Write-Queue (Q @{})
     (Prepare).Code | Should -Be 0
-    Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 1 -Exactly -ParameterFilter { ($Arguments -join ' ') -like '-C */.wt/agent-issue-12-s1 -c core.fsmonitor=false -c core.hooksPath=/dev/null reset --hard origin/agent/issue-12-s1' }
+    Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 1 -Exactly -ParameterFilter { ($Arguments -join ' ') -like '--git-dir=*/.git/worktrees/agent-issue-12-s1 --work-tree=*/.wt/agent-issue-12-s1 -c core.fsmonitor=false -c core.hooksPath=/dev/null reset --hard origin/agent/issue-12-s1' }
     Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 0 -ParameterFilter { $Arguments -contains 'add' }
   }
   It 'fails with exit 5 and never resets a dirty existing worktree' {
-    Mock-WtList (New-ExistingWt $script:ws 'agent-issue-12-s1')
+    New-ExistingWt $script:ws 'agent-issue-12-s1'
     Mock Invoke-ApExternal { [pscustomobject]@{ ExitCode = 0; StdOut = " M src/a.ts`n"; StdErr = '' } } -ModuleName Autopilot -ParameterFilter { $Arguments -contains 'status' }
     Write-Queue (Q @{})
     $r = Prepare
@@ -95,7 +108,7 @@ Describe 'Invoke-ApWorktreePrepareCommand (mocked git)' {
     Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 0 -ParameterFilter { $Arguments -contains 'reset' }
   }
   It 'keeps a clean reused story worktree as it is when origin/BRANCH does not exist (never pushed)' {
-    Mock-WtList (New-ExistingWt $script:ws 'agent-issue-12-s1')
+    New-ExistingWt $script:ws 'agent-issue-12-s1'
     Write-Queue (Q @{})
     $r = Prepare
     $r.Code | Should -Be 0
@@ -103,50 +116,45 @@ Describe 'Invoke-ApWorktreePrepareCommand (mocked git)' {
     Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 0 -ParameterFilter { $Arguments -contains 'reset' }
   }
   It 'reuses a clean fork worktree by fetching the pull head and resetting to its commit, not to origin/HEADREF' {
-    Mock-WtList (New-ExistingWt $script:ws 'pr-8')
+    New-ExistingWt $script:ws 'pr-8'
     Mock Invoke-ApExternal { [pscustomobject]@{ ExitCode = 0; StdOut = "deadbeef`n"; StdErr = '' } } -ModuleName Autopilot -ParameterFilter { $Arguments -contains 'rev-parse' }
     Write-Queue (Q @{ kind = 'pr'; number = 8; storyId = $null; branch = 'main'; crossRepository = $true })
     (Prepare).Code | Should -Be 0
     Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 1 -Exactly -ParameterFilter { ($Arguments -join ' ') -like '-C */o__r fetch origin pull/8/head' }
-    Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 1 -Exactly -ParameterFilter { ($Arguments -join ' ') -like '-C */.wt/pr-8 -c core.fsmonitor=false -c core.hooksPath=/dev/null reset --hard deadbeef' }
+    Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 1 -Exactly -ParameterFilter { ($Arguments -join ' ') -like '--git-dir=*/.git/worktrees/pr-8 --work-tree=*/.wt/pr-8 -c core.fsmonitor=false -c core.hooksPath=/dev/null reset --hard deadbeef' }
   }
-  It 'refuses to reuse a worktree whose .git points outside the clone, is a directory, is missing, or is not registered (exit 5, nothing run inside it)' {
+  It 'refuses to reuse a worktree that no admin dir of the clone points to, or whose admin dir points elsewhere (exit 5, no git run inside it)' {
     $wt = Join-Path $script:ws 'o__r/.wt/agent-issue-12-s1'
-    $evil = Join-Path $script:ws 'evil-gitdir'
-    New-Item -ItemType Directory -Path $evil | Out-Null
-    $list = New-ExistingWt $script:ws 'agent-issue-12-s1'
-    Mock-WtList $list
+    New-Item -ItemType Directory -Path $wt | Out-Null
     Write-Queue (Q @{})
-    Set-Content (Join-Path $wt '.git') "gitdir: $evil" -NoNewline          # tampered
-    (Prepare).Code | Should -Be 5
-    [IO.File]::Delete((Join-Path $wt '.git'))
-    New-Item -ItemType Directory -Path (Join-Path $wt '.git') | Out-Null     # a directory
-    (Prepare).Code | Should -Be 5
-    [IO.Directory]::Delete((Join-Path $wt '.git'))                             # missing
-    (Prepare).Code | Should -Be 5
-    Set-Content (Join-Path $wt '.git') "gitdir: $(Join-Path $script:ws 'o__r/.git/worktrees/agent-issue-12-s1')" -NoNewline
-    Mock-WtList "worktree /somewhere/else`nHEAD abc`n"                       # not registered
-    (Prepare).Code | Should -Be 5
+    (Prepare).Code | Should -Be 5                                            # not registered at all
+    New-WtAdmin $script:ws 'agent-issue-12-s1' (Join-Path $script:ws 'elsewhere/.git')
+    New-Item -ItemType Directory -Path (Join-Path $script:ws 'elsewhere') | Out-Null
+    (Prepare).Code | Should -Be 5                                            # back-pointer names another worktree
     Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 0 -ParameterFilter { $Arguments -contains 'status' -or $Arguments -contains 'reset' -or $Arguments -contains 'merge-base' }
   }
-  It 'refuses a .git file that is a symlink to a good one' -Skip:($IsWindows) {
+  It 'never uses a gitdir planted in .git, including one that reaches a sandbox-made dir with ".." after a symlink' -Skip:($IsWindows) {
+    New-ExistingWt $script:ws 'agent-issue-12-s1'
     $wt = Join-Path $script:ws 'o__r/.wt/agent-issue-12-s1'
-    Mock-WtList (New-ExistingWt $script:ws 'agent-issue-12-s1')
-    $real = Join-Path $script:ws 'dotgit-real'
-    Move-Item (Join-Path $wt '.git') $real
-    New-Item -ItemType SymbolicLink -Path (Join-Path $wt '.git') -Target $real | Out-Null
-    Write-Queue (Q @{})
-    (Prepare).Code | Should -Be 5
-  }
-  It 'runs host git inside a reused worktree with fsmonitor and hooks disabled' {
-    Mock-WtList (New-ExistingWt $script:ws 'agent-issue-12-s1')
+    New-Item -ItemType Directory -Path (Join-Path $wt 'p/q/r/t'), (Join-Path $wt 'p/.git/worktrees/agent-issue-12-s1') -Force | Out-Null
+    New-Item -ItemType SymbolicLink -Path (Join-Path $wt 's') -Target (Join-Path $wt 'p/q/r/t') | Out-Null
+    Set-Content (Join-Path $wt '.git') "gitdir: $wt/s/../../../.git/worktrees/agent-issue-12-s1" -NoNewline
     Write-Queue (Q @{})
     (Prepare).Code | Should -Be 0
-    Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 1 -Exactly -ParameterFilter { ($Arguments -join ' ') -like '-C */.wt/agent-issue-12-s1 -c core.fsmonitor=false -c core.hooksPath=/dev/null status --porcelain' }
+    Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 0 -ParameterFilter { $Arguments[0] -eq '-C' -and $Arguments[1] -like '*/.wt/*' }
+    Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 0 -ParameterFilter { ($Arguments -join ' ') -like '*/.wt/agent-issue-12-s1/p*' }
+    Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 1 -Exactly -ParameterFilter { $Arguments[0] -like '--git-dir=*/o__r/.git/worktrees/agent-issue-12-s1' -and $Arguments -contains 'status' }
+  }
+  It 'runs host git inside a reused worktree with fsmonitor and hooks disabled' {
+    New-ExistingWt $script:ws 'agent-issue-12-s1'
+    Write-Queue (Q @{})
+    (Prepare).Code | Should -Be 0
+    Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 1 -Exactly -ParameterFilter { ($Arguments -join ' ') -like '--git-dir=*/.git/worktrees/agent-issue-12-s1 --work-tree=*/.wt/agent-issue-12-s1 -c core.fsmonitor=false -c core.hooksPath=/dev/null status --porcelain' }
+    Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 0 -ParameterFilter { $Arguments[0] -eq '-C' -and $Arguments[1] -like '*/.wt/*' }
   }
   Context 'a reused story branch that also exists on origin' {
     BeforeEach {
-      Mock-WtList (New-ExistingWt $script:ws 'agent-issue-12-s1')
+      New-ExistingWt $script:ws 'agent-issue-12-s1'
       Mock Invoke-ApExternal { [pscustomobject]@{ ExitCode = 0; StdOut = ''; StdErr = '' } } -ModuleName Autopilot -ParameterFilter { $Arguments -contains 'rev-parse' }
       Write-Queue (Q @{})
     }
@@ -169,16 +177,18 @@ Describe 'Invoke-ApWorktreePrepareCommand (mocked git)' {
   }
   It 'fast-forwards a stale existing local branch right after a fresh worktree add, and keeps one that is ahead' {
     Mock Invoke-ApExternal { [pscustomobject]@{ ExitCode = 0; StdOut = ''; StdErr = '' } } -ModuleName Autopilot -ParameterFilter { $Arguments -contains 'rev-parse' }
+    Mock-WtAdd $script:ws 'agent-issue-12-s1'
     Write-Queue (Q @{})
     (Prepare).Code | Should -Be 0
     Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 1 -Exactly -ParameterFilter { ($Arguments -join ' ') -like '-C */o__r worktree add */o__r/.wt/agent-issue-12-s1 agent/issue-12-s1' }
-    Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 1 -Exactly -ParameterFilter { ($Arguments -join ' ') -like '-C */.wt/agent-issue-12-s1 * reset --hard origin/agent/issue-12-s1' }
+    Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 1 -Exactly -ParameterFilter { ($Arguments -join ' ') -like '--git-dir=*/.git/worktrees/agent-issue-12-s1 --work-tree=*/.wt/agent-issue-12-s1 * reset --hard origin/agent/issue-12-s1' }
     Mock Invoke-ApExternal { [pscustomobject]@{ ExitCode = 1; StdOut = ''; StdErr = '' } } -ModuleName Autopilot -ParameterFilter { ($Arguments -join ' ') -like '*merge-base --is-ancestor HEAD origin/*' }
     (Prepare).Code | Should -Be 0
     Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 1 -Exactly -ParameterFilter { $Arguments -contains 'reset' }
   }
   It 'checks out an existing local story branch instead of recreating it' {
     Mock Invoke-ApExternal { [pscustomobject]@{ ExitCode = 0; StdOut = ''; StdErr = '' } } -ModuleName Autopilot -ParameterFilter { ($Arguments -join ' ') -like '*rev-parse*refs/heads/agent/issue-12-s1' }
+    Mock-WtAdd $script:ws 'agent-issue-12-s1'
     Write-Queue (Q @{})
     (Prepare).Code | Should -Be 0
     Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 1 -Exactly -ParameterFilter { ($Arguments -join ' ') -like '-C */o__r worktree add */o__r/.wt/agent-issue-12-s1 agent/issue-12-s1' }

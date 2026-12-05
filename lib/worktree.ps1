@@ -120,6 +120,31 @@ function Resolve-ApItemWorktree {
   $worktree
 }
 
+# ---- trusting a worktree ----
+# The sandbox can write a worktree's own .git, so host git never reads it. The admin dir is found from the clone's side:
+# <clone>/.git/worktrees/<name>/gitdir (written by git, outside the sandbox) names the worktree's .git file. Returns $null when
+# no admin dir belongs to the path.
+function Get-WtAdminDir([string]$Clone, [string]$Path) {
+  $root = Join-Path $Clone '.git/worktrees'
+  if (-not (Test-Path -LiteralPath $root -PathType Container)) { return $null }
+  $real = try { Resolve-ApPathManual $Path } catch { return $null }
+  foreach ($d in @(Get-ChildItem -LiteralPath $root -Directory -Force)) {
+    if ($d.LinkTarget) { continue }
+    $f = Get-Item -LiteralPath (Join-Path $d.FullName 'gitdir') -Force -ErrorAction SilentlyContinue
+    if (-not $f -or $f.PSIsContainer -or $f.LinkTarget -or $f.Length -gt 4096) { continue }
+    $line = [string](Get-Content -LiteralPath $f.FullName -TotalCount 1)
+    if (-not $line -or -not [IO.Path]::IsPathRooted($line)) { continue }
+    $target = try { Resolve-ApPathManual (Split-Path -Parent $line) } catch { continue }
+    if ($target -ceq $real) { return $d.FullName }
+  }
+  $null
+}
+
+# The git prefix for a host command inside a worktree: explicit admin dir and work tree, never `-C <path>`, no fsmonitor, no hooks.
+function Get-WtHardGit([string]$Admin, [string]$Path) {
+  @("--git-dir=$Admin", "--work-tree=$Path", '-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null')
+}
+
 # ---- clean-up ----
 
 # The newest sign of use: the folder, and the worktree's own HEAD and index files.
@@ -183,11 +208,17 @@ function Remove-ApWorktrees {
         $remove = $age -gt [timespan]::FromDays(7) -or (-not $wt.Branch -and $age -gt [timespan]::FromDays(1))
         if ($remove) {
           # Idle is not finished: a dirty worktree may be the evidence an agent:failed note points to. Keep it.
-          $st = Invoke-ApExternal -Name 'git' -Arguments @('-C', $wt.Path, '-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', 'status', '--porcelain')
-          if ($st.ExitCode -ne 0) { throw (New-ApError -Id 'ApExternalError' -Message "git status exited $($st.ExitCode): $($st.StdErr.Trim())") }
-          if (([string]$st.StdOut).Trim()) {
-            Write-Error "autopilot sweep: kept idle worktree $($wt.Path): it has uncommitted changes." -ErrorAction Continue
+          $admin = Get-WtAdminDir $clone $wt.Path
+          if (-not $admin) {
+            Write-Error "autopilot sweep: kept idle worktree $($wt.Path): it cannot be verified as the clone's own worktree." -ErrorAction Continue
             $remove = $false
+          } else {
+            $st = Invoke-ApExternal -Name 'git' -Arguments ((Get-WtHardGit $admin $wt.Path) + @('status', '--porcelain'))
+            if ($st.ExitCode -ne 0) { throw (New-ApError -Id 'ApExternalError' -Message "git status exited $($st.ExitCode): $($st.StdErr.Trim())") }
+            if (([string]$st.StdOut).Trim()) {
+              Write-Error "autopilot sweep: kept idle worktree $($wt.Path): it has uncommitted changes." -ErrorAction Continue
+              $remove = $false
+            }
           }
         }
       }

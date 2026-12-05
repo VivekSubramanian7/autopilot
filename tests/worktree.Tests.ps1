@@ -145,6 +145,10 @@ Describe 'Remove-ApWorktrees' {
     foreach ($f in 'agent-issue-1-s1', 'agent-issue-2-s1', 'feature-x', '_detached-r1-1', 'pr-30') {
       New-Item -ItemType Directory -Path (Join-Path $script:clone ".wt/$f") -Force | Out-Null
       (Get-Item (Join-Path $script:clone ".wt/$f")).LastWriteTimeUtc = $script:now.UtcDateTime.AddHours(-2)
+      # The admin dir git keeps in the clone, with its back-pointer to the worktree's .git.
+      $admin = Join-Path $script:clone ".git/worktrees/$f"
+      New-Item -ItemType Directory -Path $admin -Force | Out-Null
+      Set-Content (Join-Path $admin 'gitdir') (Join-Path (Resolve-ApPathManual (Join-Path $script:clone ".wt/$f")) '.git')
     }
     $list = @(
       "worktree $script:clone`nHEAD aaa`nbranch refs/heads/main`n"
@@ -202,8 +206,17 @@ Describe 'Remove-ApWorktrees' {
     $all = @(Remove-ApWorktrees -Snapshot (Snap) -Now $script:now -Workspace $script:ws 2>&1)
     @($all | Where-Object { $_ -is [string] } | ForEach-Object { Split-Path $_ -Leaf }) | Should -Be @('agent-issue-2-s1')
     @($all | Where-Object { $_ -is [System.Management.Automation.ErrorRecord] } | ForEach-Object { [string]$_ }) -join ' ' | Should -Match 'kept idle worktree .*feature-x'
-    Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 1 -Exactly -ParameterFilter { ($Arguments -join ' ') -like '-C *feature-x -c core.fsmonitor=false -c core.hooksPath=/dev/null status --porcelain' }
+    Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 1 -Exactly -ParameterFilter { ($Arguments -join ' ') -like '--git-dir=*/.git/worktrees/feature-x --work-tree=*feature-x -c core.fsmonitor=false -c core.hooksPath=/dev/null status --porcelain' }
     Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 0 -ParameterFilter { $Arguments -contains 'remove' -and $Arguments[-1] -like '*feature-x' }
+  }
+  It 'keeps an idle worktree it cannot verify, reports it on stderr, and runs no git status in it' {
+    (Get-Item "$script:clone/.wt/feature-x").LastWriteTimeUtc = $script:now.UtcDateTime.AddDays(-8)
+    Remove-Item "$script:clone/.git/worktrees/feature-x" -Recurse -Force
+    $all = @(Remove-ApWorktrees -Snapshot (Snap) -Now $script:now -Workspace $script:ws 2>&1)
+    @($all | Where-Object { $_ -is [string] }).Count | Should -Be 0
+    @($all | Where-Object { $_ -is [System.Management.Automation.ErrorRecord] } | ForEach-Object { [string]$_ }) -join ' ' | Should -Match 'kept idle worktree .*feature-x.*cannot be verified'
+    Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 0 -ParameterFilter { $Arguments -contains 'status' }
+    Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 0 -ParameterFilter { $Arguments -contains 'remove' }
   }
   It 'still force-removes a dirty worktree whose PR is merged' {
     Mock Invoke-ApExternal { [pscustomobject]@{ ExitCode = 0; StdOut = " M a.txt`n"; StdErr = '' } } -ModuleName Autopilot -ParameterFilter { $Arguments -contains 'status' }
