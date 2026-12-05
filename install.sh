@@ -16,6 +16,9 @@ setopt err_exit no_unset pipe_fail
 REPO_OWNER='TODO-set-before-publishing'   # Task 20 sets this once, before publishing
 LAUNCHER=/usr/local/bin/autopilot
 DRY_RUN=0
+# The trap must be set here, at script level: an EXIT trap set inside a function runs when that function returns.
+TMP_DIR=''
+trap '[[ -n $TMP_DIR ]] && rm -rf -- "$TMP_DIR"' EXIT
 
 # Every side-effecting command goes through run (or run_tty / put_file).
 run() {
@@ -63,11 +66,9 @@ exec /usr/bin/env -i "\${keep[@]}" PATH="/usr/local/bin:${prefix}/bin:\${HOME:-}
 LAUNCHER_EOF
 }
 
-# Creates a temporary folder in TMP_DIR and removes it when the script exits. The path is expanded when the trap is set,
-# because the trap runs after every function-local variable is gone.
+# Creates a temporary folder in TMP_DIR; the script-level EXIT trap (set above) removes it when the script exits.
 make_tmp() {
   TMP_DIR=$(mktemp -d) || die "could not create a temporary folder."
-  trap "rm -rf ${(q)TMP_DIR}" EXIT
 }
 
 check_system() {
@@ -171,7 +172,7 @@ main() {
       *) die "usage: install.sh [--ref <ref>] [--owner <github-user>] [--dry-run]" ;;
     esac
   done
-  [[ $toolkit == /?*/autopilot && $toolkit != *..* ]] || die "AUTOPILOT_TOOLKIT must be an absolute path whose last folder is named autopilot, without '..'."
+  [[ $toolkit == /?*/autopilot && $toolkit != *..* && $toolkit != *//* ]] || die "AUTOPILOT_TOOLKIT must be an absolute path whose last folder is named autopilot, without '..'."
   [[ "$ref" =~ '^[A-Za-z0-9._/-]+$' ]] || die "invalid --ref '$ref'"
   [[ "$owner" =~ '^[A-Za-z0-9-]+$' ]] || die "invalid --owner '$owner'"
 

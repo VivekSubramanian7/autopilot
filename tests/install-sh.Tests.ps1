@@ -99,7 +99,7 @@ Describe 'install.sh admin phase (dry run)' {
     $r.All | Should -Match 'could not resolve'
   }
   It 'refuses a dangerous AUTOPILOT_TOOLKIT before any sudo line' {
-    foreach ($bad in '/', '/usr', '/usr/local', '/tmp/../etc', 'relative/dir', '/tmp/autopilot/..', '/autopilot') {
+    foreach ($bad in '/', '/usr', '/usr/local', '/tmp/../etc', 'relative/dir', '/tmp/autopilot/..', '/autopilot', '///autopilot') {
       $r = Invoke-Install -Env @{ AUTOPILOT_TOOLKIT = $bad }
       $r.Code | Should -Be 1 -Because $bad
       $r.Out | Should -Not -Match '\+ sudo rm' -Because $bad
@@ -195,9 +195,9 @@ Describe 'install.sh launcher' {
 
   It 'removes its download folder at exit, with no "parameter not set" noise' {
     $mark = Join-Path $TestDrive 'tmpmark'
-    $code = 'm=$2; source "$1"; setopt err_exit no_unset; f() { local tmp; make_tmp; tmp=$TMP_DIR; print -r -- $TMP_DIR > "$m" }; f; exit 0'
+    $code = 'm=$2; source "$1"; setopt err_exit no_unset; f() { make_tmp }; g() { : }; f; [[ -d $TMP_DIR ]] || { print -u2 "gone after make_tmp"; exit 3 }; print x > $TMP_DIR/file; g; [[ -f $TMP_DIR/file ]] || exit 4; print -r -- $TMP_DIR > "$m"; exit 0'
     $r = Invoke-ApExternal -Name '/bin/zsh' -Arguments @('-c', $code, 'x', $script:installSh, $mark) -Environment @{ AUTOPILOT_INSTALL_NO_MAIN = '1'; PATH = '/bin:/usr/bin' } -CleanEnvironment
-    $r.ExitCode | Should -Be 0 -Because $r.StdErr
+    $r.ExitCode | Should -Be 0 -Because "$($r.StdErr) (3 = folder gone right after make_tmp)"
     $r.StdErr | Should -Not -Match 'parameter not set'
     $dir = (Get-Content -LiteralPath $mark -Raw).Trim()
     $dir | Should -Not -BeNullOrEmpty
