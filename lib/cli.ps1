@@ -90,6 +90,11 @@ function Invoke-ApCliSandbox([string[]]$Arguments) {
   Invoke-ApSandboxCommand -Action $action -Item $parsed.Options.item -Command $argv
 }
 
+function Invoke-ApCliLock([string[]]$Arguments) {
+  if ($Arguments.Count -ne 1 -or $Arguments[0] -cnotin 'acquire', 'release') { Write-Error 'autopilot lock: usage: autopilot lock acquire|release' -ErrorAction Continue; return 1 }
+  Invoke-ApLockCommand -Action $Arguments[0]
+}
+
 function Invoke-ApCli {
   [CmdletBinding()]
   param(
@@ -107,6 +112,7 @@ function Invoke-ApCli {
   if ($Command -eq 'scope') { return Invoke-ApCliScope -Arguments $Arguments }
   if ($Command -eq 'sweep') { return Invoke-ApCliSweep -Arguments $Arguments }
   if ($Command -eq 'worktree') { return Invoke-ApCliWorktree -Arguments $Arguments }
+  if ($Command -eq 'lock') { return Invoke-ApCliLock -Arguments $Arguments }
   if ($Command -eq 'sandbox') { return Invoke-ApCliSandbox -Arguments $Arguments }
   Write-Host "autopilot: '$Command' isn't wired up yet (arguments: $($Arguments -join ' '))"
   return 1
