@@ -44,4 +44,20 @@ Describe 'Invoke-ApExternalStreaming' {
     $lines[0] | Should -Be 'hello'
     (Resolve-Path $lines[1]).Path | Should -Be (Resolve-Path $dir).Path
   }
+
+  It 'times out (124) when the child exits but a grandchild keeps the pipes open' -Skip:($IsWindows) {
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    $r = Invoke-ApExternalStreaming -Name 'sh' -Arguments @('-c', '(sleep 12 &) ; echo hi') -Timeout ([timespan]::FromSeconds(2)) -LogPath $script:log 6>$null
+    $sw.Elapsed.TotalSeconds | Should -BeLessThan 6
+    $r.ExitCode | Should -Be 124
+    $r.TimedOut | Should -BeTrue
+    (Get-Content -LiteralPath $script:log) | Should -Contain 'hi'
+  }
+  It 'times out (124) when the child closes its stdio and keeps running' -Skip:($IsWindows) {
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    $r = Invoke-ApExternalStreaming -Name 'sh' -Arguments @('-c', 'exec >&- 2>&-; sleep 12') -Timeout ([timespan]::FromSeconds(2)) -LogPath $script:log 6>$null
+    $sw.Elapsed.TotalSeconds | Should -BeLessThan 6
+    $r.ExitCode | Should -Be 124
+    $r.TimedOut | Should -BeTrue
+  }
 }

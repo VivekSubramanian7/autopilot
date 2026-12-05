@@ -115,6 +115,7 @@ function Invoke-ApExternalStreaming {
       } else { Write-Host $line }
     }
     $drainUntil = $null
+    $kill = { try { $p.Kill($true) } catch { $null } }   # it may have exited just now
     while ($open[0] -or $open[1]) {
       $live = @(0, 1 | Where-Object { $open[$_] } | ForEach-Object { $pending[$_] })
       [void][System.Threading.Tasks.Task]::WaitAny([System.Threading.Tasks.Task[]]$live, 100)
@@ -125,15 +126,21 @@ function Invoke-ApExternalStreaming {
         & $handle $line
         $pending[$i] = $readers[$i].ReadLineAsync()
       }
-      if (-not $timedOut -and [DateTime]::UtcNow -ge $deadline -and -not $p.HasExited) {
+      # The deadline holds whether or not the direct child has exited: a grandchild may keep the pipes open.
+      # A child that exited 0 while a grandchild held the pipes past the deadline counts as timed out (124).
+      if (-not $timedOut -and [DateTime]::UtcNow -ge $deadline) {
         $timedOut = $true
-        try { $p.Kill($true) } catch [System.InvalidOperationException] { $null }   # it exited just now
-        $drainUntil = [DateTime]::UtcNow.AddSeconds(2)   # a grandchild that escaped the kill may hold the pipes open
+        & $kill
+        $drainUntil = [DateTime]::UtcNow.AddSeconds(1)   # then read what is left, for a bounded time only
       }
       if ($drainUntil -and [DateTime]::UtcNow -ge $drainUntil) { break }
     }
-    if (-not $timedOut) { $p.WaitForExit() }
-    elseif (-not $p.WaitForExit(2000)) { try { $p.Kill($true) } catch { $null } }
+    if (-not $timedOut) {
+      # The pipes are closed but the child may still run (it closed its stdio): wait only for what is left of the timeout.
+      $remaining = [int][Math]::Max(0, ($deadline - [DateTime]::UtcNow).TotalMilliseconds)
+      if (-not $p.WaitForExit($remaining)) { $timedOut = $true; & $kill }
+    }
+    if ($timedOut) { [void]$p.WaitForExit(2000) }
     if ($TailLines -gt 0) { foreach ($l in $tail) { Write-Host $l } }
     @{ ExitCode = $(if ($timedOut) { 124 } else { [int]$p.ExitCode }); TimedOut = $timedOut }
   }

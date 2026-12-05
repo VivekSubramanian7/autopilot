@@ -37,6 +37,25 @@ function Assert-SbOutsideClone([string]$Real, [string]$Clone) {
   if ($bad) { throw (New-SbError 'ApSandboxUnsafe' "Refusing '$Real': it is, contains or lies inside the clone's git data ($Clone).") }
 }
 
+# Sandboxed code can plant anything in the worktree (a FIFO, a link to /dev/zero), and the host reads some of these files. A file is
+# read only when lstat says it is a plain file (no link, FIFO, device or socket) of at most 50 MB. Returns $null if fine, else why not.
+function Get-SbFileProblem([string]$Path) {
+  $i = Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
+  if (-not $i) { return 'it does not exist' }
+  if ($i.LinkTarget) { return 'it is a symbolic link' }
+  if ($i.PSIsContainer) { return 'it is a folder' }
+  $st = $i.PSObject.Properties['UnixStat']
+  if ($st -and ([int]$st.Value.Mode -band 0xF000) -ne 0x8000) { return "it is not a regular file ($($st.Value.ItemType))" }
+  if ($i.Length -gt 50MB) { return 'it is larger than 50 MB' }
+  $null
+}
+
+function Read-SbFileBytes([string]$Path) {
+  $why = Get-SbFileProblem $Path
+  if ($why) { throw (New-SbError 'ApSandboxUnsafe' "Refusing to read '$Path': $why.") }
+  [IO.File]::ReadAllBytes($Path)
+}
+
 # ---- what to run in ----
 
 # @{ Kind = 'dockerfile'|'image'|'none'; Path; Image; Reason }. Every file read must really lie inside the worktree.
@@ -49,17 +68,17 @@ function Get-ApSandboxSource {
   $inside = {
     param($file)
     $real = try { Resolve-ApPathManual $file } catch { return $false }
-    $real.StartsWith($realRoot.TrimEnd('/', '\') + $sep, [StringComparison]::Ordinal) -and (Test-Path -LiteralPath $real -PathType Leaf)
+    $real.StartsWith($realRoot.TrimEnd('/', '\') + $sep, [StringComparison]::Ordinal) -and -not (Get-SbFileProblem $file)
   }
   $own = Join-Path $WorktreePath '.autopilot/Dockerfile'
-  if (Test-Path -LiteralPath $own) {
+  if (Get-Item -LiteralPath $own -Force -ErrorAction SilentlyContinue) {
     if (& $inside $own) { return @{ Kind = 'dockerfile'; Path = $own; Image = $null; Reason = $null } }
-    return (& $none '.autopilot/Dockerfile is not a plain file inside the worktree')
+    return (& $none '.autopilot/Dockerfile is not a plain file (no link, FIFO or device, at most 50 MB) inside the worktree')
   }
   $dcFile = Join-Path $WorktreePath '.devcontainer/devcontainer.json'
-  if (-not (Test-Path -LiteralPath $dcFile)) { return (& $none 'no .autopilot/Dockerfile and no .devcontainer/devcontainer.json') }
+  if (-not (Get-Item -LiteralPath $dcFile -Force -ErrorAction SilentlyContinue)) { return (& $none 'no .autopilot/Dockerfile and no .devcontainer/devcontainer.json') }
   if (-not (& $inside $dcFile)) { return (& $none 'devcontainer.json is not a plain file inside the worktree') }
-  $dc = try { Get-Content -LiteralPath $dcFile -Raw | ConvertFrom-Json -AsHashtable } catch { return (& $none 'devcontainer.json could not be parsed') }
+  $dc = try { [Text.Encoding]::UTF8.GetString((Read-SbFileBytes $dcFile)) | ConvertFrom-Json -AsHashtable } catch { return (& $none 'devcontainer.json could not be parsed') }
   if ($dc -isnot [System.Collections.IDictionary]) { return (& $none 'devcontainer.json is not an object') }
   $build = $dc['build']
   if ($build -is [System.Collections.IDictionary] -and $build['dockerfile'] -is [string] -and $build['dockerfile']) {
@@ -84,16 +103,16 @@ function Get-ApSandboxImageTag {
   if ($src.Kind -ne 'dockerfile') { throw (New-SbError 'ApSandboxUnsafe' "Only a Dockerfile source has an image tag (this one is '$($src.Kind)').") }
   $files = [System.Collections.Generic.List[object]]::new()
   $files.Add(@{ Name = 'Dockerfile'; Path = $src.Path })
-  $names = @($script:SbLockfiles) + @(Get-ChildItem -LiteralPath $WorktreePath -File -Filter 'requirements*.txt' | ForEach-Object Name)
+  $names = @($script:SbLockfiles) + @(Get-ChildItem -LiteralPath $WorktreePath -Force -Filter 'requirements*.txt' | Where-Object { -not $_.PSIsContainer } | ForEach-Object Name)
   foreach ($n in ($names | Sort-Object -Unique)) {
     $f = Join-Path $WorktreePath $n
-    if (Test-Path -LiteralPath $f -PathType Leaf) { $files.Add(@{ Name = $n; Path = $f }) }
+    if (Get-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue) { $files.Add(@{ Name = $n; Path = $f }) }   # read below; a bad one is refused
   }
   $hash = [System.Security.Cryptography.IncrementalHash]::CreateHash([System.Security.Cryptography.HashAlgorithmName]::SHA256)
   try {
     foreach ($f in $files) {
       $hash.AppendData([Text.Encoding]::UTF8.GetBytes("$($f.Name)`n"))
-      $hash.AppendData([IO.File]::ReadAllBytes($f.Path))
+      $hash.AppendData((Read-SbFileBytes $f.Path))
     }
     $hex = [Convert]::ToHexString($hash.GetHashAndReset()).ToLowerInvariant().Substring(0, 12)
   } finally { $hash.Dispose() }
@@ -109,7 +128,9 @@ function Get-ApSandboxChownArgs {
   param([Parameter(Mandatory)][string]$Repo, [Parameter(Mandatory)][string]$Image)
   Assert-SbRepo $Repo
   Assert-SbImage $Image
-  [string[]]@('run', '--rm', '--network', 'none', '-v', "$(Get-SbCacheVolume $Repo):/cache", $Image, 'chown', '1000:1000', '/cache')
+  # Root with only CAP_CHOWN, and chown as the entrypoint so the image's own entrypoint cannot run; spike: M6
+  [string[]]@('run', '--rm', '--network', 'none', '--user', '0:0', '--cap-drop', 'ALL', '--cap-add', 'CHOWN', '--security-opt', 'no-new-privileges',
+    '--entrypoint', 'chown', '-v', "$(Get-SbCacheVolume $Repo):/cache", $Image, '1000:1000', '/cache')
 }
 
 function Get-ApSandboxRunArgs {
@@ -197,8 +218,16 @@ function Invoke-ApSandboxBuild {
   }
   $volume = Get-SbCacheVolume $Repo
   if (-not (Test-SbDockerObject @('volume', 'inspect', $volume) $dockerEnv)) {
-    $r = Invoke-ApExternal -Name 'docker' -Arguments (Get-ApSandboxChownArgs -Repo $Repo -Image $image) -Environment $dockerEnv
-    if ($r.ExitCode -ne 0) { throw (New-SbError 'ApExternalError' (Protect-ApText "making the cache volume $volume writable exited $($r.ExitCode): $($r.StdErr.Trim())")) }
+    $log = Join-Path (Get-ApPaths).Logs "sandbox-chown-$($Repo -replace '/', '__').log"
+    $r = Invoke-ApExternalStreaming -Name 'docker' -Arguments (Get-ApSandboxChownArgs -Repo $Repo -Image $image) -Environment $dockerEnv `
+      -Timeout (ConvertFrom-ApDuration ([string]$sandbox['timeout'])) -LogPath $log -TailLines 20
+    if ($r.ExitCode -ne 0) {
+      # The volume now exists but is not writable by uid 1000, and the next `volume inspect` would say it is fine: remove it.
+      $rm = Invoke-ApExternal -Name 'docker' -Arguments @('volume', 'rm', '-f', $volume) -Environment $dockerEnv
+      $why = if ($r.TimedOut) { 'timed out' } else { "exited $($r.ExitCode)" }
+      $rmNote = if ($rm.ExitCode -ne 0) { "; removing the volume also failed: $(([string]$rm.StdErr).Trim())" } else { '; the volume was removed so the next run retries' }
+      throw (New-SbError 'ApExternalError' (Protect-ApText "making the cache volume $volume writable $why (log: $log)$rmNote"))
+    }
   }
   $image
 }

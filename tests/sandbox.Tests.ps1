@@ -185,6 +185,57 @@ Describe 'Get-ApSandboxImageTag' {
   It 'refuses a repo that is not owner/name' { { Get-ApSandboxImageTag -Repo 'x y/z' -WorktreePath $script:w } | Should -Throw -ErrorId 'ApSandboxUnsafe' }
 }
 
+Describe 'Files planted by sandboxed code' -Skip:($IsWindows) {
+  BeforeAll {
+    $script:mod = (Resolve-Path "$PSScriptRoot/../Autopilot.psd1").Path
+    # Runs a script block in a thread job with a deadline, so a regression that blocks on a FIFO fails the test instead of hanging it.
+    function script:Invoke-Guarded([scriptblock]$Block, $Arg) {
+      $job = Start-ThreadJob -ArgumentList $script:mod, $Arg -ScriptBlock ([scriptblock]::Create("param(`$m, `$a) Import-Module `$m; try { $Block } catch { @{ Error = `$_.FullyQualifiedErrorId; Message = `$_.Exception.Message } }"))
+      if (-not (Wait-Job $job -Timeout 15)) { Stop-Job $job; throw 'blocked: the host call did not return within 15 s' }
+      try { Receive-Job $job -ErrorAction Stop } finally { Remove-Job $job -Force }
+    }
+  }
+  BeforeEach {
+    $script:w = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path (Join-Path $script:w '.autopilot') | Out-Null
+    Set-Content (Join-Path $script:w '.autopilot/Dockerfile') 'FROM node:22'
+  }
+  AfterEach { foreach ($n in 'package-lock.json', '.autopilot/Dockerfile', 'big.lock') { $f = Join-Path $script:w $n; if ((Get-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue)?.LinkTarget) { [IO.File]::Delete($f) } } }
+
+  It 'refuses a FIFO lockfile promptly' {
+    & mkfifo (Join-Path $script:w 'package-lock.json')
+    $r = Invoke-Guarded { Get-ApSandboxImageTag -Repo 'o/r' -WorktreePath $a } $script:w
+    $r.Error | Should -Be 'ApSandboxUnsafe'
+    $r.Message | Should -Match 'not a regular file'
+  }
+  It 'refuses a lockfile that is a symlink to /dev/zero promptly' {
+    New-Item -ItemType SymbolicLink -Path (Join-Path $script:w 'package-lock.json') -Target '/dev/zero' | Out-Null
+    $r = Invoke-Guarded { Get-ApSandboxImageTag -Repo 'o/r' -WorktreePath $a } $script:w
+    $r.Error | Should -Be 'ApSandboxUnsafe'
+    $r.Message | Should -Match 'symbolic link'
+  }
+  It 'treats a FIFO Dockerfile as no sandbox source, promptly' {
+    [IO.File]::Delete((Join-Path $script:w '.autopilot/Dockerfile'))
+    & mkfifo (Join-Path $script:w '.autopilot/Dockerfile')
+    $r = Invoke-Guarded { Get-ApSandboxSource -WorktreePath $a } $script:w
+    $r.Kind | Should -Be 'none'
+    $r.Reason | Should -Match 'plain file'
+  }
+  It 'treats a FIFO devcontainer.json as no sandbox source, promptly' {
+    [IO.File]::Delete((Join-Path $script:w '.autopilot/Dockerfile'))
+    New-Item -ItemType Directory -Path (Join-Path $script:w '.devcontainer') | Out-Null
+    & mkfifo (Join-Path $script:w '.devcontainer/devcontainer.json')
+    (Invoke-Guarded { Get-ApSandboxSource -WorktreePath $a } $script:w).Kind | Should -Be 'none'
+  }
+  It 'refuses a lockfile over 50 MB' {
+    $f = [IO.File]::Create((Join-Path $script:w 'package-lock.json'))
+    $f.SetLength(51MB); $f.Dispose()
+    $r = Invoke-Guarded { Get-ApSandboxImageTag -Repo 'o/r' -WorktreePath $a } $script:w
+    $r.Error | Should -Be 'ApSandboxUnsafe'
+    $r.Message | Should -Match '50 MB'
+  }
+}
+
 Describe 'Invoke-ApSandboxBuild (mocked docker)' {
   BeforeEach {
     $env:AUTOPILOT_HOME = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
@@ -204,25 +255,27 @@ Describe 'Invoke-ApSandboxBuild (mocked docker)' {
 
   It 'builds a missing Dockerfile image, creates the cache volume with the fixed chown run, and returns the tag' {
     $tag = Get-ApSandboxImageTag -Repo 'Owner/My-App' -WorktreePath $script:w
+    $chown = "run --rm --network none --user 0:0 --cap-drop ALL --cap-add CHOWN --security-opt no-new-privileges --entrypoint chown -v autopilot-cache-Owner__My-App:/cache $tag 1000:1000 /cache"
     Invoke-ApSandboxBuild -Repo 'Owner/My-App' -WorktreePath $script:w | Should -Be $tag
     Should -Invoke Invoke-ApExternalStreaming -ModuleName Autopilot -Times 1 -Exactly -ParameterFilter {
       $Name -eq 'docker' -and ($Arguments -join ' ') -eq "build -t $tag -f $(Join-Path $script:w '.autopilot/Dockerfile') $script:w" -and $Environment.DOCKER_HOST -eq 'unix:///s' }
-    Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 1 -Exactly -ParameterFilter {
-      $Name -eq 'docker' -and ($Arguments -join ' ') -eq "run --rm --network none -v autopilot-cache-Owner__My-App:/cache $tag chown 1000:1000 /cache" -and $Environment.DOCKER_HOST -eq 'unix:///s' }
+    Should -Invoke Invoke-ApExternalStreaming -ModuleName Autopilot -Times 1 -Exactly -ParameterFilter {
+      $Name -eq 'docker' -and ($Arguments -join ' ') -eq $chown -and
+      $Environment.DOCKER_HOST -eq 'unix:///s' -and $Timeout -eq [timespan]::FromMinutes(20) }
   }
   It 'does not rebuild an existing tag, nor re-chown an existing volume' {
     Mock Invoke-ApExternal { [pscustomobject]@{ ExitCode = 0; StdOut = ''; StdErr = '' } } -ModuleName Autopilot -ParameterFilter { $Arguments -contains 'inspect' }
     Invoke-ApSandboxBuild -Repo 'Owner/My-App' -WorktreePath $script:w | Should -Match '^autopilot/owner__my-app:'
     Should -Invoke Invoke-ApExternalStreaming -ModuleName Autopilot -Times 0 -Exactly
-    Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 0 -Exactly -ParameterFilter { $Arguments -contains 'run' }
+    Should -Invoke Invoke-ApExternalStreaming -ModuleName Autopilot -Times 0 -Exactly
   }
   It 'runs a devcontainer image as it is: no tag, no build' {
     [IO.Directory]::Delete((Join-Path $script:w '.autopilot'), $true)
     New-Item -ItemType Directory -Path (Join-Path $script:w '.devcontainer') | Out-Null
     Set-Content (Join-Path $script:w '.devcontainer/devcontainer.json') '{ "image": "node:22-bookworm" }'
     Invoke-ApSandboxBuild -Repo 'Owner/My-App' -WorktreePath $script:w | Should -Be 'node:22-bookworm'
-    Should -Invoke Invoke-ApExternalStreaming -ModuleName Autopilot -Times 0 -Exactly
-    Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 1 -Exactly -ParameterFilter { ($Arguments -join ' ') -eq 'run --rm --network none -v autopilot-cache-Owner__My-App:/cache node:22-bookworm chown 1000:1000 /cache' }
+    Should -Invoke Invoke-ApExternalStreaming -ModuleName Autopilot -Times 1 -Exactly   # the chown only, never a build
+    Should -Invoke Invoke-ApExternalStreaming -ModuleName Autopilot -Times 1 -Exactly -ParameterFilter { $Arguments -contains 'chown' -and $Arguments -contains 'node:22-bookworm' }
   }
   It 'throws ApNoSandbox when there is nothing to build from, and when sandbox.image is none' {
     [IO.Directory]::Delete((Join-Path $script:w '.autopilot'), $true)
@@ -235,7 +288,18 @@ Describe 'Invoke-ApSandboxBuild (mocked docker)' {
   It 'uses sandbox.image as given when it is an image reference' {
     Set-Content (Get-ApPaths).Config ($script:cfg + "sandbox:`n  image: python:3.13`n")
     Invoke-ApSandboxBuild -Repo 'Owner/My-App' -WorktreePath $script:w | Should -Be 'python:3.13'
-    Should -Invoke Invoke-ApExternalStreaming -ModuleName Autopilot -Times 0 -Exactly
+    Should -Invoke Invoke-ApExternalStreaming -ModuleName Autopilot -Times 0 -Exactly -ParameterFilter { $Arguments -contains 'build' }
+  }
+  It 'removes the cache volume and fails when the chown fails, so the next run retries it' {
+    Mock Invoke-ApExternalStreaming { @{ ExitCode = 1; TimedOut = $false } } -ModuleName Autopilot -ParameterFilter { $Arguments -contains 'chown' }
+    { Invoke-ApSandboxBuild -Repo 'Owner/My-App' -WorktreePath $script:w } | Should -Throw -ErrorId 'ApExternalError' -ExpectedMessage '*cache volume*writable*removed*'
+    Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 1 -Exactly -ParameterFilter {
+      ($Arguments -join ' ') -eq 'volume rm -f autopilot-cache-Owner__My-App' -and $Environment.DOCKER_HOST -eq 'unix:///s' }
+  }
+  It 'treats a chown timeout like a failure, and says so if the volume cannot be removed either' {
+    Mock Invoke-ApExternalStreaming { @{ ExitCode = 124; TimedOut = $true } } -ModuleName Autopilot -ParameterFilter { $Arguments -contains 'chown' }
+    Mock Invoke-ApExternal { [pscustomobject]@{ ExitCode = 1; StdOut = ''; StdErr = 'volume in use' } } -ModuleName Autopilot -ParameterFilter { $Arguments -contains 'rm' }
+    { Invoke-ApSandboxBuild -Repo 'Owner/My-App' -WorktreePath $script:w } | Should -Throw -ErrorId 'ApExternalError' -ExpectedMessage '*timed out*volume in use*'
   }
   It 'throws ApExternalError (redacted) when the build fails' {
     Mock Invoke-ApExternalStreaming { @{ ExitCode = 1; TimedOut = $false } } -ModuleName Autopilot
