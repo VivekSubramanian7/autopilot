@@ -468,6 +468,31 @@ Describe 'Invoke-ApSandboxCommand (mocked docker)' {
     $r.Code | Should -Be 124
     ($r.Err -join ' ') | Should -Match 'daemon down'
   }
+  # Workers tell autopilot's own exit codes (1, 2, 5, 6, 124) from the container's by this stderr prefix.
+  It 'on timeout says so on stderr with the autopilot sandbox: prefix' {
+    Mock Invoke-ApExternalStreaming { @{ ExitCode = 124; TimedOut = $true } } -ModuleName Autopilot
+    $r = Run 'run' @('test')
+    $r.Code | Should -Be 124
+    @($r.Err | Where-Object { $_ -like 'autopilot sandbox: *timed out*' }).Count | Should -Be 1
+  }
+  It 'passes a container exit code through with no autopilot sandbox: line' -ForEach 5, 6, 124 {
+    $code = $_
+    Mock Invoke-ApExternalStreaming { @{ ExitCode = $code; TimedOut = $false } } -ModuleName Autopilot
+    $r = Run 'run' @('test')
+    $r.Code | Should -Be $code
+    @($r.Err | Where-Object { $_ -like 'autopilot sandbox:*' }).Count | Should -Be 0
+  }
+  It 'prefixes every autopilot failure (exit <Code>) with autopilot sandbox:' -ForEach @(
+    @{ Code = 1; Setup = { } ; Item = 'bad' }
+    @{ Code = 2; Setup = { Mock Invoke-ApSandboxBuild { throw 'docker build failed' } -ModuleName Autopilot }; Item = 'r1/3' }
+    @{ Code = 5; Setup = { Mock Invoke-ApSandboxBuild { throw (New-ApError -Id 'ApSandboxUnsafe' -Message 'unsafe') } -ModuleName Autopilot }; Item = 'r1/3' }
+    @{ Code = 6; Setup = { Mock Invoke-ApSandboxBuild { throw (New-ApError -Id 'ApNoSandbox' -Message 'none') } -ModuleName Autopilot }; Item = 'r1/3' }
+  ) {
+    & $Setup
+    $r = Run 'run' @('test') $Item
+    $r.Code | Should -Be $Code
+    @($r.Err | Where-Object { $_ -like 'autopilot sandbox: *' }).Count | Should -BeGreaterThan 0
+  }
   It 'does not call docker rm when nothing is left running after a timeout' {
     Mock Invoke-ApExternalStreaming { @{ ExitCode = 124; TimedOut = $true } } -ModuleName Autopilot
     [void](Run 'run' @('test'))
@@ -520,7 +545,10 @@ Describe 'autopilot sandbox (CLI)' {
     @{ text = 'a docker flag before --'; a = @('run', '-v', '/:/h', '--item', 'r1/3', '--', 'test') },
     @{ text = 'run with a bare word instead of --'; a = @('run', '--item', 'r1/3', 'test') }, @{ text = 'build without item'; a = @('build') },
     @{ text = 'build with --'; a = @('build', '--item', 'r1/3', '--', 'x') }, @{ text = 'unknown action'; a = @('exec', '--item', 'r1/3') }) {
-    Invoke-ApCli -Command sandbox -Arguments $a 2>$null | Should -Be 1
+    $all = @(Invoke-ApCli -Command sandbox -Arguments $a 2>&1)
+    $all | Where-Object { $_ -is [int] } | Should -Be 1
+    # Every usage error carries the 'autopilot sandbox:' prefix that workers read as "autopilot's own exit code".
+    @($all | Where-Object { $_ -is [System.Management.Automation.ErrorRecord] -and [string]$_ -like 'autopilot sandbox: *' }).Count | Should -BeGreaterThan 0
     Should -Invoke Invoke-ApSandboxCommand -ModuleName Autopilot -Times 0 -Exactly
   }
 }

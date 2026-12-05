@@ -2,6 +2,7 @@
 # `autopilot sandbox build --item <run-id>/<index>` and `autopilot sandbox run --item <run-id>/<index> -- setup|test|build|<argv...>`.
 # The agent names an item, never a path or a docker flag. Exit codes: the container's own code; 1 usage or unknown item or an empty
 # config command; 2 docker or other failure; 5 the worktree is unsafe or unverifiable; 6 no sandbox for this repo; 124 timeout.
+# Every exit of autopilot's own writes an 'autopilot sandbox:' line to stderr, so workers can tell it from the container's code.
 
 # After a timeout the docker CLI is dead but its container may not be: find it by its labels and remove it.
 function Remove-SbContainers([string]$ItemId, [string]$Folder, [hashtable]$DockerEnv) {
@@ -56,6 +57,7 @@ function Invoke-ApSandboxCommand {
     $r = Invoke-ApExternalStreaming -Name 'docker' -Arguments $dockerArgs -Environment $dockerEnv -TailLines 200 -LogPath $log `
       -Timeout (ConvertFrom-ApDuration ([string]$sandbox['timeout']))
     if ($r.TimedOut) {
+      & $fail "timed out after $([string]$sandbox['timeout']) (sandbox.timeout); the command was stopped."
       try { Remove-SbContainers "$runId/$index" ([IO.Path]::GetFileName($worktree)) $dockerEnv }
       catch { & $fail "timed out, and the container could not be removed: $($_.Exception.Message)" }
       return 124

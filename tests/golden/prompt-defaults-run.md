@@ -11,6 +11,7 @@ Every comment, review and reply you post starts with an `<!-- autopilot:` marker
 - `agent:working` is the "busy" label. Never leave it on an item you are no longer running: the queue treats it as busy until it is older than 2h.
 - Labels go on the item's number in its repo: a PR item on the PR, a plan or story item on its issue. An `audit_knowledge` item has number 0 and no issue: skip every label and comment step for it.
 - A story item never gets `agent:failed` on its issue, because the issue holds other stories too. Where a step below says "mark it failed", for a story item post a comment whose first line is `<!-- autopilot:note story=<story-id> result=failed -->` on the issue instead; for any other item add `agent:failed` and post a comment whose first line is `<!-- autopilot:note -->`. Either way, a second line says what went wrong.
+- Before you mark an item failed after its agent ran (step 5), check what the agent already left, so a failure is never counted twice: for a story item run `gh issue view <number> --repo <owner/repo> --json comments,labels`, for a PR item `gh pr view <number> --repo <owner/repo> --json comments,labels`, and look at the comments posted since you started the item. Only if the worker left no `result=` note and no `agent:done` or `agent:failed` label of its own, mark it failed. For a PR item, "of its own" means a comment starting `<!-- autopilot:note` posted since you started the item, because a label may be left over from an earlier run. Otherwise post and label nothing: record "no result line" and go on. If a story worker left a `result=done` note, it names the pull request it opened (`PR #<number>`): use that number for `autopilot scope` in step 5.
 - Add a label with `gh issue edit <number> --repo <owner/repo> --add-label <label>` and remove one with `--remove-label <label>` (this works for PRs too).
 - When you start a sub-agent, use the agent named below and give it exactly this prompt, filled in:
 
@@ -57,7 +58,7 @@ Go through the work list in order. Run up to 1 story items (kind `story`) at onc
 Before starting each item, check the stop rules in step 6.
 
 For each item:
-1. Add `agent:working`.
+1. Add `agent:working`, and note the time from `date`: the item's start.
 2. Run `autopilot worktree prepare --item <run-id>/<index>`.
    - Exit code 5 (the worktree has uncommitted changes, or is unsafe or can't be verified): remove `agent:working`, mark it failed with the line "autopilot could not prepare a clean worktree for this item (exit code 5). A person needs to look at the worktree before it can run again.", record the item as "failed (worktree)", and go on to the next item.
    - Any other non-zero exit code: remove `agent:working`, record the item as "skipped (worktree)", and go on.
@@ -68,7 +69,7 @@ For each item:
    - `jobs` contains `audit_knowledge`: `knowledge`;
    - anything else: `implementer`.
 4. Start that agent with the brief path and the run id.
-5. Wait up to 45m for it to return. Its last line reads `autopilot-result: done pr=<number>`, `autopilot-result: done pr=none`, `autopilot-result: failed pr=<number>` or `autopilot-result: failed pr=none`. Read that line: record "done" or "failed", and the PR number after `pr=` (or no PR when it says `pr=none`). If it has not returned after 45m, or returns without that line, record "failed (no result)" and mark it failed with a line saying the worker did not finish within 45m.
+5. Wait up to 45m for it to return. Its last line reads `autopilot-result: done pr=<number>`, `autopilot-result: done pr=none`, `autopilot-result: failed pr=<number>` or `autopilot-result: failed pr=none`. Read that line: record "done" or "failed", and the PR number after `pr=` (or no PR when it says `pr=none`). If it has not returned after 45m, or returns without that line, run the check in "Rules for the whole run": when the worker reported on its own, record "no result line"; otherwise record "failed (no result)" and mark it failed (after the check above) with a line saying the worker did not finish with a result within 45m.
 6. Remove `agent:working`. For a story item, leave it while another story of the same issue is still running, and remove it when the last one returns.
 7. For a story item whose result line names a PR (`pr=<number>`), run `autopilot scope --repo <owner/repo> --pr <number>` with that number. With `pr=none`, skip this.
    - Exit code 0: nothing more to do.
@@ -81,7 +82,7 @@ Stop starting new items when either is true:
 - 4h has passed since the run start (check with `date` before each item);
 - an agent or command reports a Claude usage limit.
 
-Let items that are already running finish. An item that a usage limit cut off is abandoned: remove `agent:working`, and post a comment `<!-- autopilot:note -->` (for a story item, `<!-- autopilot:note story=<story-id> -->`) followed by a line saying the run stopped before the item finished and it will be picked up again. Do not add `agent:failed` to it. Record it as "abandoned". Items you never started need nothing on GitHub; record them as "not started".
+Let items that are already running finish. An item that a usage limit cut off is abandoned: remove `agent:working` and record it as "abandoned". For a story item, also post a comment on its issue whose first line is `<!-- autopilot:note story=<story-id> -->`, followed by a line saying the run stopped before the story finished and it will be picked up again. For any other item, post nothing on GitHub: a note there would hide review comments that are still waiting. Never add `agent:failed` to an abandoned item. Items you never started need nothing on GitHub; record them as "not started".
 
 ## Step 7: sweep
 
@@ -89,7 +90,7 @@ Run `autopilot sweep`. If it fails, record that and go on.
 
 ## Step 8: update the summary
 
-For each summary comment from step 4, rewrite its checklist with the results: tick each item you ran, and add its result after it, such as `- [x] #12 implement_story s1: done, PR #57`, `- [x] #40 fix_ci: failed`, `- [x] #12 implement_story s2: re-plan` or `- [ ] #44 review_prs: not started`. Keep the first line `<!-- autopilot:summary -->`. Update it in place with `gh api --method PATCH repos/<owner/repo>/issues/comments/<id> -F body=@-`, with the new body on stdin. This is the only comment you ever edit.
+For each summary comment from step 4, rewrite its checklist with the results: tick each item you ran, and add its result after it, such as `- [x] #12 implement_story s1: done, PR #57`, `- [x] #40 fix_ci: failed`, `- [x] #12 implement_story s2: re-plan`, `- [x] #41 fix_ci: abandoned` or `- [ ] #44 review_prs: not started`. Keep the first line `<!-- autopilot:summary -->`. Update it in place with `gh api --method PATCH repos/<owner/repo>/issues/comments/<id> -F body=@-`, with the new body on stdin. This is the only comment you ever edit.
 
 ## Step 9: release the lock
 

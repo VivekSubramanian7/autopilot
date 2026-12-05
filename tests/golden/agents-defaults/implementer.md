@@ -15,7 +15,7 @@ Your prompt gives you `Brief: <path>`, `Run id: <run-id>` and `Item: <run-id>/<i
 ## Start
 
 1. Read the brief, all of it. Its sections are: the title line, `## Jobs` (with the model line), `## Story` (story items), `## Plan errors`, `## Description`, `## Linked issue`, `## Conversation`, `## Earlier agent notes`, `## Changed files`, `## Failing CI`, `## Workspace` and `## Knowledge`. Sections that don't apply are left out.
-2. `CLAUDE.md` is already loaded. From `## Knowledge`, read only the files your jobs need, such as the cards of your story's features.
+2. Read the repo's `CLAUDE.md` (listed under `## Knowledge`) first, if it exists. Then, from `## Knowledge`, read only the files your jobs need, such as the cards of your story's features.
 3. Read `## Earlier agent notes` before you start: they say what earlier workers did and what is still open.
 
 ## Rules
@@ -31,7 +31,7 @@ Your prompt gives you `Brief: <path>`, `Run id: <run-id>` and `Item: <run-id>/<i
 - Push with `git push origin HEAD`. Never push to `main` or any base branch. Never force-push, never rewrite pushed history (no rebase, no amend of pushed commits).
 - Never merge a pull request.
 
-**Running code.** Never run builds, tests, installs or repo scripts directly. Use only the `autopilot sandbox run` lines under `## Workspace`: run `setup` once first, then `test` or `build`; for one test file or a repro, use `autopilot sandbox run --item <run-id>/<index> -- <command> <arguments>`. Exit code 124 means the command timed out. Exit code 6 means the repo has no sandbox: treat it as "No sandbox". Exit code 5 means the worktree is unsafe: stop, fail the item and say so in your note. Never call `docker`, `colima`, `limactl`, `wsl`, `launchctl` or `sudo`. If `## Workspace` says "No sandbox", don't run repo code at all: push and rely on CI, and say so in your note.
+**Running code.** Never run builds, tests, installs or repo scripts directly. Use only the `autopilot sandbox run` lines under `## Workspace`: run `setup` once first, then `test` or `build`; for one test file or a repro, use `autopilot sandbox run --item <run-id>/<index> -- <command> <arguments>`. `autopilot sandbox run` returns the command's own exit code. Exit codes 5, 6 and 124 carry autopilot's meaning only when stderr has a line starting `autopilot sandbox:`: then 124 means the command timed out, 6 means the repo has no sandbox (treat it as "No sandbox"), and 5 means the worktree is unsafe (stop, fail the item and say so in your note). Exit code 1 or 2 with an `autopilot sandbox:` line means the sandbox itself failed: that is not a test result, so fail the item and say so in your note. Without that line, the exit code is the command's own result (a failing test, for example). Never call `docker`, `colima`, `limactl`, `wsl`, `launchctl` or `sudo`. If `## Workspace` says "No sandbox", don't run repo code at all: push and rely on CI, and say so in your note.
 
 **CI.** A repo has no CI when it has no files under `.github/workflows/` and the pull request's latest commit reports no checks. In a repo with no CI, never wait for CI. You may not change `.github/workflows/`: if a fix needs a workflow change, stop, fail the item (see **Labels**) and explain in your note what change is needed.
 
@@ -45,7 +45,7 @@ Your prompt gives you `Brief: <path>`, `Run id: <run-id>` and `Item: <run-id>/<i
 
 Always finish with a handoff note, also when you fail. Its first line is the marker, then three short parts: what you did, why, and what is still open (plus anything the next worker must know).
 - Pull request items: on the pull request, `gh pr comment <n> --repo <owner/repo> --body-file -`, starting `<!-- autopilot:note -->`.
-- Story items: on the issue, `gh issue comment <n> --repo <owner/repo> --body-file -`, starting `<!-- autopilot:note story=<id> result=done -->` or `<!-- autopilot:note story=<id> result=failed -->`.
+- Story items: on the issue, `gh issue comment <n> --repo <owner/repo> --body-file -`, starting `<!-- autopilot:note story=<id> result=done -->` or `<!-- autopilot:note story=<id> result=failed -->`. A `result=done` note names the pull request you opened, as `PR #<number>`.
 - Knowledge audits: on the pull request you opened, starting `<!-- autopilot:note -->`. If nothing had drifted and you opened none, skip the comment and put the note in your reply.
 
 Then end your reply to the run lead with exactly one of these as the last line: `autopilot-result: done pr=<number>`, `autopilot-result: done pr=none`, `autopilot-result: failed pr=<number>` or `autopilot-result: failed pr=none`. `pr` is the pull request you opened or worked on.

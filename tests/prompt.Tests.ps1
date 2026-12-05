@@ -262,6 +262,45 @@ Describe 'Prompt content' {
   }
 }
 
+Describe 'Fix round 1' {
+  BeforeAll {
+    $script:p = New-ApPrompts -Config (New-PromptConfig 'defaults')
+    function script:Get-Section([string]$Text, [string]$From, [string]$To) {
+      $a = $Text.IndexOf($From, [StringComparison]::Ordinal); $b = $Text.IndexOf($To, $a + 1, [StringComparison]::Ordinal)
+      $a | Should -BeGreaterOrEqual 0; $b | Should -BeGreaterThan $a
+      $Text.Substring($a, $b - $a)
+    }
+  }
+
+  It 'run lead: checks what the worker already posted before marking an item failed, so a failure is never counted twice' {
+    Assert-Has $p.Run 'gh issue view <number> --repo <owner/repo> --json comments,labels'
+    Assert-Has $p.Run 'gh pr view <number> --repo <owner/repo> --json comments,labels'
+    Assert-Has $p.Run 'Only if the worker left no `result=` note and no `agent:done` or `agent:failed` label of its own'
+    Assert-Has $p.Run '"no result line"'
+    Assert-Has $p.Worker 'A `result=done` note names the pull request you opened, as `PR #<number>`.'
+    # the timeout / missing-line path goes through that check
+    Assert-Has (Get-Section $p.Run '## Step 5' '## Step 6') 'mark it failed (after the check above)'
+  }
+
+  It 'run lead: an abandon note goes only on a story issue; PR abandons are recorded in the summary only (controller ruling)' {
+    $stop = Get-Section $p.Run '## Step 6' '## Step 7'
+    Assert-Has $stop '<!-- autopilot:note story=<story-id> -->'
+    Assert-HasNot $stop '`<!-- autopilot:note -->`'
+    Assert-Has $stop 'post nothing on GitHub'
+  }
+
+  It 'worker: sandbox exit codes 5, 6 and 124 mean autopilot''s outcome only with an autopilot sandbox: line' {
+    Assert-Has $p.Worker 'only when stderr has a line starting `autopilot sandbox:`'
+    Assert-Has $p.Worker 'Without that line, the exit code is the command''s own result'
+    Assert-Has $p.Worker 'Exit code 1 or 2 with an `autopilot sandbox:` line means the sandbox itself failed'
+  }
+
+  It 'worker: reads CLAUDE.md from the brief''s Knowledge list instead of assuming it is loaded' {
+    Assert-HasNot $p.Worker 'already loaded'
+    Assert-Has $p.Worker 'Read the repo''s `CLAUDE.md` (listed under `## Knowledge`) first, if it exists.'
+  }
+}
+
 Describe 'Controller rulings' {
   BeforeAll { $script:p = New-ApPrompts -Config (New-PromptConfig 'defaults') }
 

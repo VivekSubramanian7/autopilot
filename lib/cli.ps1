@@ -84,7 +84,7 @@ function Invoke-ApCliSandbox([string[]]$Arguments) {
   $parsed = ConvertFrom-ApCliOptions $before @('item')
   if ($parsed.Error -or -not $parsed.Options.Contains('item')) {
     $why = if ($parsed.Error) { $parsed.Error } else { '--item is required' }
-    Write-Error "autopilot sandbox ${action}: $why. $usage" -ErrorAction Continue
+    Write-Error "autopilot sandbox: ${action}: $why. $usage" -ErrorAction Continue
     return 1
   }
   Invoke-ApSandboxCommand -Action $action -Item $parsed.Options.item -Command $argv
