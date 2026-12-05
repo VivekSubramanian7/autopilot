@@ -155,9 +155,26 @@ function Get-QueueModel($RepoConfig, [string[]]$Jobs) {
   [string]$models['implementer']
 }
 
-function New-QueueItem([string]$Repo, [int]$Number, [string]$Kind, [string[]]$Jobs, $StoryId, [string]$Model, $PlanErrors, [bool]$Stale, $CreatedAt) {
+# IsFork: the PR's head is on a fork ($false for issues and stories). StoryIssue: the issue whose story StoryId names.
+function New-QueueItem([string]$Repo, [int]$Number, [string]$Kind, [string[]]$Jobs, $StoryId, [string]$Model, $PlanErrors, [bool]$Stale, $CreatedAt,
+  [bool]$IsFork = $false, $StoryIssue = $null) {
   @{ Repo = $Repo; Number = $Number; Kind = $Kind; Jobs = $Jobs; StoryId = $StoryId; Model = $Model
-     PlanErrors = @($PlanErrors); Stale = $Stale; CreatedAt = $CreatedAt }
+     PlanErrors = @($PlanErrors); Stale = $Stale; CreatedAt = $CreatedAt; IsFork = $IsFork; StoryIssue = $StoryIssue }
+}
+
+# The story a PR works on, trusted only when the PR is from this repo (not a fork) and its head ref is exactly the story's
+# branch <branch_prefix>issue-<n>-<id>, with <n> and <id> from the same Autopilot-Story line. Anyone can write that line in a
+# PR body; only autopilot's own story PR sits on the story's branch. Returns @{ Issue; StoryId } or $null.
+function Get-QueuePrStory($Pr, $RepoConfig) {
+  if ($Pr.IsCrossRepository) { return $null }
+  if ([string]$Pr.Body -notmatch '(?m)^Autopilot-Story:\s*#(\d+)/(\S+)') { return $null }
+  $issue = 0
+  if (-not [int]::TryParse($Matches[1], [ref]$issue) -or $issue -le 0) { return $null }
+  $id = $Matches[2]
+  $prefix = [string]$RepoConfig['jobs']['issues_to_prs']['branch_prefix']
+  $head = if ($null -ne $Pr.HeadRef) { [string]$Pr.HeadRef } else { [string]$Pr.HeadRefName }
+  if ($head -cne "${prefix}issue-$issue-$id") { return $null }
+  @{ Issue = $issue; StoryId = $id }
 }
 
 function Build-ApQueue {
@@ -203,8 +220,10 @@ function Build-ApQueue {
       $skip = Get-QueueSkip $pr $Now $staleAfter
       if ($skip.Skip) { continue }
       $jobs = [string[]]@(Get-QueuePrJob $pr $snap $rc | Where-Object { Test-QueueJobOn $rc $_ })
-      $storyId = if ([string]$pr.Body -match '(?m)^Autopilot-Story:\s*#\d+/(\S+)') { $Matches[1] } else { $null }
-      & $add (New-QueueItem $snap.Repo $pr.Number 'pr' $jobs $storyId (Get-QueueModel $rc $jobs) @() $skip.Stale $pr.CreatedAt) $rc
+      $story = Get-QueuePrStory $pr $rc
+      $storyId = if ($story) { $story.StoryId } else { $null }
+      $storyIssue = if ($story) { $story.Issue } else { $null }
+      & $add (New-QueueItem $snap.Repo $pr.Number 'pr' $jobs $storyId (Get-QueueModel $rc $jobs) @() $skip.Stale $pr.CreatedAt ([bool]$pr.IsCrossRepository) $storyIssue) $rc
     }
 
     $since = if ($lastAudit.Contains($snap.Repo)) { ConvertTo-ApTime $lastAudit[$snap.Repo] } else { $null }
@@ -223,7 +242,7 @@ function Build-ApQueue {
     $lanes = Select-ApRunnableStories -Config $Config -Snapshots $Snapshots -Now $Now
     foreach ($s in $lanes.Runnable) {
       $rc = Get-ApRepoConfig -Config $Config -Repo $s.Repo
-      $item = New-QueueItem $s.Repo $s.Number 'story' @('implement_story') $s.StoryId $s.Model @() $false $s.CreatedAt
+      $item = New-QueueItem $s.Repo $s.Number 'story' @('implement_story') $s.StoryId $s.Model @() $false $s.CreatedAt $false $s.Number
       & $add $item $rc $(if ($s.Priority -ceq 'p0') { 'implement_story:p0' } else { 'implement_story' })
     }
   }

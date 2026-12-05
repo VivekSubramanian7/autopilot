@@ -22,6 +22,20 @@ function Get-ApWorktreePath {
   Join-Path (Join-Path (Join-Path $Workspace ($Repo -replace '/', '__')) '.wt') $folder
 }
 
+# The branch of story <id> of issue #<n>: <branch_prefix>issue-<n>-<id>. The only branch a story (or its PR) may own.
+function Get-ApStoryBranch {
+  [CmdletBinding()]
+  [OutputType([string])]
+  param(
+    [Parameter(Mandatory)][System.Collections.IDictionary]$Config,
+    [Parameter(Mandatory)][string]$Repo,
+    [Parameter(Mandatory)][int]$Issue,
+    [Parameter(Mandatory)][string]$StoryId
+  )
+  $prefix = [string](Get-ApRepoConfig -Config $Config -Repo $Repo)['jobs']['issues_to_prs']['branch_prefix']
+  "${prefix}issue-$Issue-$StoryId"
+}
+
 # A story gets its own branch; a PR uses its head ref. A plan or audit item has no branch: its worktree is detached on the
 # default branch, so the "branch" is only a folder name (pre-flight F18, F19).
 function Get-ApItemBranch {
@@ -33,10 +47,7 @@ function Get-ApItemBranch {
     [Parameter(Mandatory)][string]$RunId
   )
   switch ($Item['Kind']) {
-    'story' {
-      $prefix = [string](Get-ApRepoConfig -Config $Config -Repo ([string]$Item['Repo']))['jobs']['issues_to_prs']['branch_prefix']
-      "${prefix}issue-$($Item['Number'])-$($Item['StoryId'])"
-    }
+    'story' { Get-ApStoryBranch -Config $Config -Repo ([string]$Item['Repo']) -Issue ([int]$Item['Number']) -StoryId ([string]$Item['StoryId']) }
     'pr' {
       if (-not [string]$Item['HeadRef']) { throw (New-ApError -Id 'ApWorktreeError' -Message "PR #$($Item['Number']) has no head ref.") }
       [string]$Item['HeadRef']
@@ -47,6 +58,9 @@ function Get-ApItemBranch {
 
 # The folder under .wt/ for an item. Only a story (or its PR) owns a branch-named folder; any other PR gets pr-<n>, because
 # a fork's head ref can repeat (patch-1) or imitate a story branch. Plan and audit items keep their detached folder name.
+# A PR item gets its story's folder only when it is known not to be a fork (IsFork present and false), carries StoryId and
+# StoryIssue, and its head ref is exactly that story's branch. A fork PR always gets fork-pr-<n>, a namespace no branch-named
+# folder can reach (a story branch starts with <prefix>issue-). Anything missing (an older queue file) falls back to pr-<n>.
 function Get-ApItemFolder {
   [CmdletBinding()]
   [OutputType([string])]
@@ -55,8 +69,28 @@ function Get-ApItemFolder {
     [Parameter(Mandatory)][System.Collections.IDictionary]$Config,
     [Parameter(Mandatory)][string]$RunId
   )
-  if ($Item['Kind'] -eq 'pr' -and -not [string]$Item['StoryId']) { return "pr-$($Item['Number'])" }
+  if ($Item['Kind'] -eq 'pr') {
+    $n = [int]$Item['Number']
+    if (-not $Item.Contains('IsFork') -or $null -eq $Item['IsFork']) { return "pr-$n" }
+    if ([bool]$Item['IsFork']) { return "fork-pr-$n" }
+    $id = [string]$Item['StoryId']
+    $issue = 0
+    if (-not $id -or -not [int]::TryParse([string]$Item['StoryIssue'], [ref]$issue) -or $issue -le 0) { return "pr-$n" }
+    $head = [string]$Item['HeadRef']
+    if ($head -cne (Get-ApStoryBranch -Config $Config -Repo ([string]$Item['Repo']) -Issue $issue -StoryId $id)) { return "pr-$n" }
+    return $head
+  }
   Get-ApItemBranch -Item $Item -Config $Config -RunId $RunId
+}
+
+# The item of a queue-file entry (cmd-queue's JSON), as Get-ApItemBranch and Get-ApItemFolder take it. IsFork and StoryIssue
+# are copied only when the entry has them, so an older queue file without them gives a PR the safe pr-<n> folder.
+function ConvertFrom-WtQueueEntry([System.Collections.IDictionary]$Q, [string]$RunId) {
+  $item = @{ Repo = [string]$Q['repo']; Kind = [string]$Q['kind']; Number = [int]$Q['number']; StoryId = $Q['storyId']
+             Index = [int]$Q['index']; HeadRef = [string]$Q['branch'] }
+  if ($Q.Contains('crossRepository') -and $null -ne $Q['crossRepository']) { $item.IsFork = [bool]$Q['crossRepository'] }
+  if ($Q.Contains('storyIssue') -and $null -ne $Q['storyIssue']) { $item.StoryIssue = $Q['storyIssue'] }
+  $item
 }
 
 # ---- Task 7B: resolving, preparing and removing the worktrees themselves ----
@@ -230,6 +264,18 @@ function Get-WtHeadSha([string[]]$Hard) {
   if ($r.ExitCode -eq 0 -and $sha -cmatch '^[0-9a-f]{40,64}$') { $sha } else { $script:WtEmptyTree }
 }
 
+# The ref the worktree's HEAD names (`refs/heads/<branch>`), or '' when HEAD is detached, read by the host through the hardened
+# admin-dir git (`symbolic-ref -q HEAD`: exit 1 means detached). Any other failure, or an empty answer, throws.
+function Get-WtHeadRef([string[]]$Hard) {
+  $r = Invoke-ApExternal -Name 'git' -Arguments ([string[]]($Hard + @('symbolic-ref', '-q', 'HEAD'))) -Environment (Get-WtHardEnv) -CleanEnvironment
+  if ($r.ExitCode -eq 1) { return '' }
+  $ref = ([string]$r.StdOut).Trim()
+  if ($r.ExitCode -ne 0 -or -not $ref) {
+    throw (New-ApError -Id 'ApExternalError' -Message (Protect-ApText "git symbolic-ref HEAD exited $($r.ExitCode): $(([string]$r.StdErr).Trim())"))
+  }
+  $ref
+}
+
 # ---- clean-up ----
 
 # The newest sign of use: the folder, and the worktree's own HEAD and index files.
@@ -287,7 +333,7 @@ function Remove-ApWorktrees {
       $isOpen = $wt.Branch -and @($open | Where-Object { -not $_['IsCrossRepository'] -and $_['HeadRef'] -ceq $wt.Branch }).Count
       $finished = -not $isOpen -and (
         ($wt.Branch -and @($done | Where-Object { $_['HeadRef'] -ceq $wt.Branch }).Count) -or
-        ($wt.Folder -cmatch '^pr-(\d+)$' -and @($done | Where-Object { [int]$_['Number'] -eq [int]$Matches[1] }).Count))
+        ($wt.Folder -cmatch '^(?:fork-)?pr-(\d+)$' -and @($done | Where-Object { [int]$_['Number'] -eq [int]$Matches[1] }).Count))
       $remove = $finished
       if (-not $remove -and (Test-Path -LiteralPath $wt.Path -PathType Container)) {
         $age = $Now.UtcDateTime - (Get-WtLastTouch $wt.Path)

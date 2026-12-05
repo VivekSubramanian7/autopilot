@@ -1,6 +1,7 @@
 #Requires -Version 7.4
 # `autopilot worktree prepare --item <run-id>/<index>`: one checkout per work item, then print its path.
-# Exit 0 ok, 1 usage or unknown item, 2 git failure, 5 an existing worktree has uncommitted changes (the run lead marks the item agent:failed).
+# Exit 0 ok, 1 usage or unknown item, 2 git failure, 5 an existing worktree has uncommitted changes, is not the clone's, or
+# belongs to another item (its HEAD is not what this item needs) (the run lead marks the item agent:failed).
 
 # Host git here runs outside the agent's sandbox (Task 12 ruling 3, item 8): a clean environment (no GIT_* from the caller) and
 # the fixed settings of Get-ApGitHardEnv, so the argument lists stay as they are. It runs in the safe folder (exec.ps1).
@@ -63,7 +64,7 @@ function Invoke-ApWorktreePrepareCommand {
     $clone = Join-Path ([string]$config['workspace']) ($repo -replace '/', '__')
     if (-not (Test-Path -LiteralPath $clone -PathType Container)) { throw (New-ApError -Id 'ApWorktreeError' -Message "The clone of $repo is missing: $clone.") }
 
-    $full = @{ Repo = $repo; Kind = [string]$q['kind']; Number = [int]$q['number']; StoryId = $q['storyId']; Index = [int]$q['index']; HeadRef = [string]$q['branch'] }
+    $full = ConvertFrom-WtQueueEntry $q $runId
     $branch = Get-ApItemBranch -Item $full -Config $config -RunId $runId   # the real head ref for a PR
     $path = Get-ApWorktreePath -Workspace ([string]$config['workspace']) -Repo $repo -Branch (Get-ApItemFolder -Item $full -Config $config -RunId $runId)
     $default = [string]$q['defaultBranch']
@@ -83,6 +84,16 @@ function Invoke-ApWorktreePrepareCommand {
         return 5
       }
       $hard = Get-WtHardGit $admin $path
+      # The folder must belong to this item before anything resets or fast-forwards it: a branch item's HEAD is on its own
+      # branch, a fork or detached item's HEAD is detached. Otherwise a fork PR could reuse (and move) a story's checkout.
+      $headRef = Get-WtHeadRef $hard
+      $want = if ($mode -eq 'branch') { "refs/heads/$branch" } else { '' }
+      if ($headRef -cne $want) {
+        $is = if ($headRef) { "on $headRef" } else { 'detached' }
+        $should = if ($want) { "on $want" } else { 'detached' }
+        Write-Error (Protect-ApText "autopilot worktree: $path is $is, but this item needs it $should; it belongs to another item, leaving it alone.") -ErrorAction Continue
+        return 5
+      }
       $status = Invoke-WtGit ($hard + @('status', '--porcelain', '--ignore-submodules=all')) -AttrSource (Get-WtHeadSha $hard)
       if (([string]$status.StdOut).Trim()) {
         Write-Error "autopilot worktree: $path has uncommitted changes; leaving it alone." -ErrorAction Continue

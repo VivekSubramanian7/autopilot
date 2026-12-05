@@ -58,8 +58,21 @@ Describe 'Get-ApItemFolder' {
     Folder $fork | Should -Not -Be (Folder $story)
     Folder $story | Should -Be (Join-Path '/ws' 'o__r/.wt/agent-issue-12-s1')
   }
-  It 'keeps the story folder for a story PR' {
-    Folder @{ Repo = 'o/r'; Kind = 'pr'; Number = 40; HeadRef = 'agent/issue-12-s1'; StoryId = 's1' } | Should -Be (Join-Path '/ws' 'o__r/.wt/agent-issue-12-s1')
+  It 'keeps the story folder for a same-repo story PR on exactly its story branch' {
+    Folder @{ Repo = 'o/r'; Kind = 'pr'; Number = 40; HeadRef = 'agent/issue-12-s1'; StoryId = 's1'; StoryIssue = 12; IsFork = $false } | Should -Be (Join-Path '/ws' 'o__r/.wt/agent-issue-12-s1')
+  }
+  It 'puts a fork PR in fork-pr-<n>, even one that carries a story id and a story-shaped head ref' {
+    Folder @{ Repo = 'o/r'; Kind = 'pr'; Number = 9; HeadRef = 'agent/issue-12-s1'; StoryId = 's1'; StoryIssue = 12; IsFork = $true } | Should -Be (Join-Path '/ws' 'o__r/.wt/fork-pr-9')
+    Folder @{ Repo = 'o/r'; Kind = 'pr'; Number = 9; HeadRef = 'patch-1'; IsFork = $true } | Should -Be (Join-Path '/ws' 'o__r/.wt/fork-pr-9')
+  }
+  It 'falls back to pr-<n> for a story id the item cannot back: <Why>' -ForEach @(
+    @{ Why = 'no fork flag (an older queue file)'; Item = @{ StoryId = 's1'; StoryIssue = 12; HeadRef = 'agent/issue-12-s1' } }
+    @{ Why = 'no story issue'; Item = @{ StoryId = 's1'; IsFork = $false; HeadRef = 'agent/issue-12-s1' } }
+    @{ Why = 'head ref is another branch'; Item = @{ StoryId = 's1'; StoryIssue = 12; IsFork = $false; HeadRef = 'agent-issue-12-s1' } }
+    @{ Why = 'head ref names another issue'; Item = @{ StoryId = 's1'; StoryIssue = 13; IsFork = $false; HeadRef = 'agent/issue-12-s1' } }
+  ) {
+    $i = @{ Repo = 'o/r'; Kind = 'pr'; Number = 40 } + $Item
+    Folder $i | Should -Be (Join-Path '/ws' 'o__r/.wt/pr-40')
   }
   It 'keeps the detached folder for plan and audit items' {
     Folder @{ Repo = 'o/r'; Kind = 'issue'; Number = 3; Index = 2 } | Should -Be (Join-Path '/ws' 'o__r/.wt/_detached-r1-2')
@@ -142,7 +155,7 @@ Describe 'Remove-ApWorktrees' {
     $script:ws = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
     $script:clone = Join-Path $script:ws 'o__r'
     $script:now = [DateTimeOffset]::Parse('2026-12-10T12:00:00Z')
-    foreach ($f in 'agent-issue-1-s1', 'agent-issue-2-s1', 'feature-x', '_detached-r1-1', 'pr-30') {
+    foreach ($f in 'agent-issue-1-s1', 'agent-issue-2-s1', 'feature-x', '_detached-r1-1', 'pr-30', 'fork-pr-31') {
       New-Item -ItemType Directory -Path (Join-Path $script:clone ".wt/$f") -Force | Out-Null
       (Get-Item (Join-Path $script:clone ".wt/$f")).LastWriteTimeUtc = $script:now.UtcDateTime.AddHours(-2)
       # The admin dir git keeps in the clone, with its back-pointer to the worktree's .git.
@@ -158,6 +171,7 @@ Describe 'Remove-ApWorktrees' {
       "worktree $script:clone/.wt/feature-x`nHEAD ddd`nbranch refs/heads/feature/x`n"
       "worktree $script:clone/.wt/_detached-r1-1`nHEAD eee`ndetached`n"
       "worktree $script:clone/.wt/pr-30`nHEAD fff`ndetached`n"
+      "worktree $script:clone/.wt/fork-pr-31`nHEAD 999`ndetached`n"
     ) -join "`n"
     $script:listOut = $list
     Mock Get-ApDockerContext { @{ Name = 'colima'; Socket = '/s'; Env = @{ DOCKER_HOST = 'unix:///s' } } } -ModuleName Autopilot
@@ -182,12 +196,14 @@ Describe 'Remove-ApWorktrees' {
     Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 0 -ParameterFilter { $Arguments -contains 'remove' -and $Arguments[-1] -like '*agent-issue-2-s1' }
     Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 1 -Exactly -ParameterFilter { $Name -eq 'git' -and ($Arguments -join ' ') -like '--git-dir=*/o__r/.git worktree prune' }
   }
-  It 'removes the worktree of a branch whose PR merged recently, and a pr-<n> folder whose PR number merged' {
-    $snap = Snap @{ MergedSince = @(@{ Number = 5; HeadRef = 'feature/x'; MergedAt = '2026-12-10T00:00:00Z' }, @{ Number = 30; HeadRef = 'patch-1'; MergedAt = '2026-12-10T00:00:00Z' }) }
+  It 'removes the worktree of a branch whose PR merged recently, and a pr-<n> or fork-pr-<n> folder whose PR number merged' {
+    $snap = Snap @{ MergedSince = @(@{ Number = 5; HeadRef = 'feature/x'; MergedAt = '2026-12-10T00:00:00Z' }, @{ Number = 30; HeadRef = 'patch-1'; MergedAt = '2026-12-10T00:00:00Z' },
+        @{ Number = 31; HeadRef = 'patch-2'; MergedAt = '2026-12-10T00:00:00Z' }) }
     $removed = @(Remove-ApWorktrees -Snapshot $snap -Now $script:now -Workspace $script:ws)
     $removed | Should -Contain "$script:clone/.wt/feature-x"
     $removed | Should -Contain "$script:clone/.wt/pr-30"
-    $removed.Count | Should -Be 2
+    $removed | Should -Contain "$script:clone/.wt/fork-pr-31"
+    $removed.Count | Should -Be 3
   }
   It 'removes a worktree whose PR was closed without merging' {
     $snap = Snap @{ StoryPrs = @(@{ Number = 12; Issue = 2; StoryId = 's1'; State = 'closed'; HeadRef = 'agent/issue-2-s1' }) }

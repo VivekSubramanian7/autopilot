@@ -157,6 +157,40 @@ Describe 'Build-ApQueue: jobs per PR' {
     $q.Model | Should -Be @('sonnet', 'sonnet', 'opus')
   }
   It 'story PR carries StoryId' { (Build-ApQueue $cfg @($snapStoryPrFailingCi) $state $now -Phase work)[0].StoryId | Should -Be 's1' }
+  It 'a same-repo story PR on exactly its story branch carries StoryId, StoryIssue and IsFork false, and gets the story folder' {
+    $i = (Build-ApQueue $cfg @($snapStoryPrFailingCi) $state $now -Phase work)[0]
+    $i.StoryIssue | Should -Be 60
+    $i.IsFork | Should -BeFalse
+    $full = @{} + $i; $full.HeadRef = 'agent/issue-60-s1'
+    Get-ApItemFolder -Item $full -Config $cfg -RunId 'r1' | Should -Be 'agent/issue-60-s1'
+  }
+  It 'trusts no story id from a fork PR even on the exact story branch' {
+    $pr = @{ IsCrossRepository = $true; HeadRef = 'agent/issue-60-s1'; Body = "Autopilot-Story: #60/s1" }
+    & (Get-Module Autopilot) { param($p, $c) Get-QueuePrStory $p (Get-ApRepoConfig -Config $c -Repo 'o/r') } $pr $cfg | Should -BeNullOrEmpty
+    $pr.IsCrossRepository = $false
+    (& (Get-Module Autopilot) { param($p, $c) Get-QueuePrStory $p (Get-ApRepoConfig -Config $c -Repo 'o/r') } $pr $cfg).StoryId | Should -Be 's1'
+  }
+  It 'trusts no story id from a PR whose head is not exactly the story branch: <Why>' -ForEach @(
+    @{ Why = 'a fork on the dashed folder name of the story'; Fork = $true; Head = 'agent-issue-60-s1'; Body = "Autopilot-Story: #60/s1"; Folder = 'fork-pr-61' }
+    @{ Why = 'same repo, another head ref'; Fork = $false; Head = 'agent-issue-60-s1'; Body = "Autopilot-Story: #60/s1"; Folder = 'pr-61' }
+    @{ Why = 'same repo, the line names another issue'; Fork = $false; Head = 'agent/issue-60-s1'; Body = "Autopilot-Story: #61/s1"; Folder = 'pr-61' }
+    @{ Why = 'same repo, the line names another story'; Fork = $false; Head = 'agent/issue-60-s1'; Body = "Autopilot-Story: #60/s2"; Folder = 'pr-61' }
+    @{ Why = 'same repo, no story line'; Fork = $false; Head = 'agent/issue-60-s1'; Body = 'Adds the widget.'; Folder = 'pr-61' }
+  ) {
+    $snap = Get-Snap 'story-pr-failing-ci'
+    $snap.PullRequests[0].IsCrossRepository = $Fork
+    $snap.PullRequests[0].HeadRef = $Head
+    $snap.PullRequests[0].Body = $Body
+    $snap.PullRequests[0].Author = 'stranger'   # a fork gets review_prs only, which skips the agent's own PRs
+    $q = Build-ApQueue $cfgMergeOn @($snap) $state $now -Phase work
+    $i = @($q | Where-Object { $_.Kind -eq 'pr' -and $_.Number -eq 61 })[0]
+    $i | Should -Not -BeNullOrEmpty
+    $i.StoryId | Should -BeNullOrEmpty
+    $i.StoryIssue | Should -BeNullOrEmpty
+    $i.IsFork | Should -Be $Fork
+    $full = @{} + $i; $full.HeadRef = $Head
+    Get-ApItemFolder -Item $full -Config $cfgMergeOn -RunId 'r1' | Should -Be $Folder
+  }
   It 'a story with an open PR is a PR item, not a second story item' {
     Jobs (Build-ApQueue $cfg @($snapStoryPrFailingCi) $state $now -Phase work) | Should -Be @('#61:fix_ci')
   }

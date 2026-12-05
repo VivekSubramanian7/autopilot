@@ -17,7 +17,7 @@ BeforeAll {
     @{ Path = $wt; Admin = (Resolve-ApPathManual $gd) }
   }
   function script:Q([hashtable]$Extra) {
-    $i = @{ index = 1; repo = 'o/r'; number = 12; kind = 'story'; storyId = 's1'; branch = 'agent/issue-12-s1'; defaultBranch = 'main'; crossRepository = $false; jobs = @('implement_story') }
+    $i = @{ index = 1; repo = 'o/r'; number = 12; kind = 'story'; storyId = 's1'; storyIssue = 12; branch = 'agent/issue-12-s1'; defaultBranch = 'main'; crossRepository = $false; jobs = @('implement_story') }
     foreach ($k in $Extra.Keys) { $i[$k] = $Extra[$k] }
     $i
   }
@@ -37,7 +37,7 @@ Describe 'autopilot push' {
   AfterAll {
     if ($null -eq $script:OldHome) { Remove-Item Env:AUTOPILOT_HOME -ErrorAction SilentlyContinue } else { $env:AUTOPILOT_HOME = $script:OldHome }
     Remove-Item Env:GIT_DIR, Env:GIT_SSH_COMMAND -ErrorAction SilentlyContinue
-    Remove-Variable -Name ApPushTestCalls, ApPushTestRemote, ApPushTestAncestor, ApPushTestBranch -Scope Global -ErrorAction SilentlyContinue
+    Remove-Variable -Name ApPushTestCalls, ApPushTestRemote, ApPushTestAncestor, ApPushTestHead -Scope Global -ErrorAction SilentlyContinue
   }
   BeforeEach {
     $root = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
@@ -48,12 +48,16 @@ Describe 'autopilot push' {
     $global:ApPushTestCalls = [System.Collections.Generic.List[object]]::new()
     $global:ApPushTestRemote = ''          # ls-remote output: '' means the branch is new
     $global:ApPushTestAncestor = 0         # merge-base --is-ancestor exit code
-    $global:ApPushTestBranch = 'agent/knowledge-20261205'
+    $global:ApPushTestHead = 'refs/heads/agent/issue-12-s1'   # symbolic-ref HEAD; '' means detached (exit 1)
     Mock Invoke-ApExternal -ModuleName Autopilot -MockWith {
       $global:ApPushTestCalls.Add(@{ Name = $Name; Args = [string[]]$Arguments; Clean = [bool]$CleanEnvironment; Env = $Environment })
       $out = ''; $code = 0
       if ($Arguments -contains 'rev-parse') { $out = "abc123`n" }
-      elseif ($Arguments -contains 'symbolic-ref') { $out = "$global:ApPushTestBranch`n" }
+      elseif ($Arguments -contains 'symbolic-ref') {
+        if (-not $global:ApPushTestHead) { $code = 1 }
+        elseif ($Arguments -contains '--short') { $out = ($global:ApPushTestHead -replace '^refs/heads/', '') + "`n" }
+        else { $out = "$global:ApPushTestHead`n" }
+      }
       elseif ($Arguments -contains 'ls-remote') { $out = $global:ApPushTestRemote }
       elseif ($Arguments -contains 'merge-base') { $code = $global:ApPushTestAncestor }
       [pscustomobject]@{ ExitCode = $code; StdOut = $out; StdErr = '' }
@@ -153,8 +157,28 @@ Describe 'autopilot push' {
     @(PushCall).Count | Should -Be 1
   }
   It 'refuses a fork PR' {
-    $wt = New-Wt 'pr-12'
+    $wt = New-Wt 'fork-pr-12'
     Write-Queue @(Q @{ kind = 'pr'; storyId = $null; branch = 'patch-1'; crossRepository = $true; worktree = $wt.Path })
+    (Push).Code | Should -Be 5
+    @(PushCall).Count | Should -Be 0
+  }
+  It 'refuses (exit 5) when the worktree HEAD is not the item''s branch: <Why>' -ForEach @(
+    @{ Why = 'detached (a fork checkout)'; Head = '' }
+    @{ Why = 'another branch'; Head = 'refs/heads/agent/issue-99-s1' }
+    @{ Why = 'a branch that only ends like it'; Head = 'refs/heads/x/agent/issue-12-s1' }
+  ) {
+    $wt = New-Wt 'agent-issue-12-s1'
+    $global:ApPushTestHead = $Head
+    Write-Queue @(Q @{ worktree = $wt.Path })
+    $r = Push
+    $r.Code | Should -Be 5
+    ($r.Err -join ' ') | Should -Match 'HEAD'
+    @(PushCall).Count | Should -Be 0
+  }
+  It 'refuses a same-repo story PR item whose HEAD is detached, so a fork''s commits never reach the story branch' {
+    $wt = New-Wt 'agent-issue-12-s1'
+    $global:ApPushTestHead = ''
+    Write-Queue @(Q @{ kind = 'pr'; number = 40; jobs = @('fix_ci'); worktree = $wt.Path })
     (Push).Code | Should -Be 5
     @(PushCall).Count | Should -Be 0
   }
@@ -173,10 +197,11 @@ Describe 'autopilot push' {
   }
   It 'pushes an audit item to its knowledge branch, and nothing else' {
     $wt = New-Wt '_detached-r1-1'
+    $global:ApPushTestHead = 'refs/heads/agent/knowledge-20261205'
     Write-Queue @(Q @{ kind = 'issue'; jobs = @('audit_knowledge'); number = 0; storyId = $null; branch = $null; worktree = $wt.Path })
     (Push).Code | Should -Be 0
     @(PushCall)[0].Args[-1] | Should -Be 'HEAD:refs/heads/agent/knowledge-20261205'
-    $global:ApPushTestBranch = 'agent/sneaky'
+    $global:ApPushTestHead = 'refs/heads/agent/sneaky'
     $global:ApPushTestCalls.Clear()
     (Push).Code | Should -Be 5
     @(PushCall).Count | Should -Be 0
@@ -191,6 +216,7 @@ Describe 'autopilot push' {
   }
   It 'I2: pushes a PR item whose jobs include <_>' -ForEach 'fix_ci', 'fix_review_comments', 'update_from_main' {
     $wt = New-Wt 'pr-40'
+    $global:ApPushTestHead = 'refs/heads/feature/x'
     Write-Queue @(Q @{ kind = 'pr'; number = 40; storyId = $null; branch = 'feature/x'; jobs = @('review_prs', $_); worktree = $wt.Path })
     (Push).Code | Should -Be 0
     @(PushCall)[0].Args[-1] | Should -Be 'HEAD:refs/heads/feature/x'

@@ -657,6 +657,7 @@ Code from a repo is untrusted: a test, an install script or a dependency's post-
   - a story starts its new branch from the default branch;
   - a PR item checks out its head branch;
   - a plan item gets a detached checkout of the default branch.
+  Only a story, or its own PR (same repo, head ref exactly `<prefix>issue-<n>-<id>` matching its `Autopilot-Story: #<n>/<id>` line), uses the branch-named folder; any other same-repo PR uses `pr-<n>`, and a fork PR `fork-pr-<n>` (added 2026-12-05). A reused folder must belong to the item: its HEAD must be the item's branch (branch items) or detached (fork and plan items), else exit 5. `autopilot push` likewise refuses unless HEAD is `refs/heads/<the item's branch>`.
   The brief names the path.
 - **Clean up:** `autopilot sweep` removes the worktrees, and their Docker containers, of merged or closed PRs, and those idle for more than 7 days.
 - The main clone stays on the default branch and is only fetched, never edited.

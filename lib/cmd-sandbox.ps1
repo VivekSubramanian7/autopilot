@@ -43,7 +43,7 @@ function Invoke-ApSandboxCommand {
       if ($phase -ne 'cmd' -and [string]::IsNullOrWhiteSpace([string]$sandbox[$phase])) { & $fail "sandbox.$phase is empty in the config; nothing to run."; return 1 }
     }
 
-    $full = @{ Repo = $repo; Kind = [string]$q['kind']; Number = [int]$q['number']; StoryId = $q['storyId']; Index = $index; HeadRef = [string]$q['branch'] }
+    $full = ConvertFrom-WtQueueEntry $q $runId
     $folder = Get-ApItemFolder -Item $full -Config $config -RunId $runId
     $expected = Get-ApWorktreePath -Workspace ([string]$config['workspace']) -Repo $repo -Branch $folder
     $worktree = Test-ApSandboxWorktree -Workspace ([string]$config['workspace']) -Repo $repo -Worktree ([string]$q['worktree']) -Expected $expected

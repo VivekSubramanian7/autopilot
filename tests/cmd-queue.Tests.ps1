@@ -93,6 +93,23 @@ Describe 'Invoke-ApQueueCommand' {
     $file.items[0].worktree | Should -Be $item.worktree
   }
 
+  It 'gives a fork PR with an Autopilot-Story line no story id and a fork-pr-<n> folder, and a real story PR its story folder' {
+    $fork = New-Pr 8; $fork.IsCrossRepository = $true; $fork.HeadRef = 'agent-issue-12-s1'; $fork.Body = "Part of #12`nAutopilot-Story: #12/s1"
+    $story = New-Pr 9 @(@{ Name = 'test'; Conclusion = 'FAILURE'; DetailsUrl = '' }); $story.HeadRef = 'agent/issue-12-s1'; $story.Body = "Part of #12`nAutopilot-Story: #12/s1"
+    $wrong = New-Pr 10; $wrong.HeadRef = 'feature/claims-a-story'; $wrong.Body = "Autopilot-Story: #12/s1"
+    Set-Snap (New-Snap @{ PullRequests = @($fork, $story, $wrong) })
+    $j = ((Invoke-Queue @{ Json = $true }).Out -join "`n") | ConvertFrom-Json
+    $by = @{}; foreach ($i in $j.items) { $by[[int]$i.number] = $i }
+    $by[8].storyId | Should -BeNullOrEmpty
+    $by[8].crossRepository | Should -BeTrue
+    $by[8].worktree | Should -Be (Join-Path '/ws' 'o__r/.wt/fork-pr-8')
+    $by[9].storyId | Should -Be 's1'
+    $by[9].storyIssue | Should -Be 12
+    $by[9].worktree | Should -Be (Join-Path '/ws' 'o__r/.wt/agent-issue-12-s1')
+    $by[10].storyId | Should -BeNullOrEmpty
+    $by[10].worktree | Should -Be (Join-Path '/ws' 'o__r/.wt/pr-10')
+  }
+
   It 'records the branch, default branch and fork flag that worktree prepare needs' {
     $fork = New-Pr 8; $fork.IsCrossRepository = $true; $fork.HeadRef = 'patch-1'
     Set-Snap (New-Snap @{ PullRequests = @((New-Pr 7), $fork) })

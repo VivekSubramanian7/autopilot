@@ -79,7 +79,7 @@ function Get-DocFinishedWorktrees($Snapshot, [string]$Clone) {
     $isOpen = $wt.Branch -and @($open | Where-Object { -not $_['IsCrossRepository'] -and $_['HeadRef'] -ceq $wt.Branch }).Count
     if ($isOpen) { continue }
     $byBranch = $wt.Branch -and @($done | Where-Object { $_['HeadRef'] -ceq $wt.Branch }).Count
-    $byFolder = $wt.Folder -cmatch '^pr-(\d+)$' -and @($done | Where-Object { [int]$_['Number'] -eq [int]$Matches[1] }).Count
+    $byFolder = $wt.Folder -cmatch '^(?:fork-)?pr-(\d+)$' -and @($done | Where-Object { [int]$_['Number'] -eq [int]$Matches[1] }).Count
     if ($byBranch -or $byFolder) { $wt.Path }
   }
 }

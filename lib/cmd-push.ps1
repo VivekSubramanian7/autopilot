@@ -4,7 +4,8 @@
 # execution on the host. autopilot resolves the item's worktree exactly as `autopilot sandbox run` does, finds the admin dir from
 # the clone's side (never the worktree's own .git), and pushes HEAD to the item's own branch with fixed, hardened arguments and
 # a clean environment. It never forces.
-# Exit 0 pushed, 1 usage or unknown item, 2 git failure, 5 refused (unsafe worktree, wrong branch, non-fast-forward, fork).
+# Exit 0 pushed, 1 usage or unknown item, 2 git failure, 5 refused (unsafe worktree, HEAD not on the item's branch, wrong
+# branch, non-fast-forward, fork).
 
 # Settings for every host git call here: no exotic transports, no hooks, no agent-chosen ssh or credential helper, no submodules.
 # I3: no signing (push.gpgSign, commit.gpgSign) and no gpg program (a non-existent absolute path), no askpass program.
@@ -79,7 +80,7 @@ function Invoke-ApPushCommand {
     $repo = [string]$q['repo']
     $rc = Get-ApRepoConfig -Config $config -Repo $repo
     $workspace = [string]$config['workspace']
-    $full = @{ Repo = $repo; Kind = [string]$q['kind']; Number = [int]$q['number']; StoryId = $q['storyId']; Index = $index; HeadRef = [string]$q['branch'] }
+    $full = ConvertFrom-WtQueueEntry $q $runId
     if ($full.Kind -eq 'pr' -and $q['crossRepository']) { throw (New-PushRefusal 'This is a pull request from a fork; autopilot never pushes to forks.') }
 
     # The same worktree checks as `autopilot sandbox run`, then the admin dir from the clone's back-pointer.
@@ -94,6 +95,14 @@ function Invoke-ApPushCommand {
     $protected = @(@($rc['pr_scope']['base_branches']) + @([string]$q['defaultBranch']) | Where-Object { $_ })
     if ($branch -cin $protected) { throw (New-PushRefusal "Refusing to push to '$branch': it is a base or default branch.") }
     if ($branch -cnotmatch '^[A-Za-z0-9._/-]+$' -or $branch.Contains('..') -or $branch.StartsWith('-')) { throw (New-PushRefusal "Refusing the branch name '$branch'.") }
+
+    # The worktree must be on the item's own branch. A folder another item left (a detached fork checkout, or another
+    # branch) is never pushed to this branch: HEAD:refs/heads/<branch> would publish whatever that folder holds.
+    $sym = Invoke-PushGit $hard @('symbolic-ref', '-q', 'HEAD')
+    $headRef = ([string]$sym.StdOut).Trim()
+    if ($sym.ExitCode -eq 1) { throw (New-PushRefusal "The worktree's HEAD is detached, not on $branch; refusing to push.") }
+    if ($sym.ExitCode -ne 0 -or -not $headRef) { throw (New-ApError -Id 'ApExternalError' -Message (Protect-ApText "git symbolic-ref HEAD exited $($sym.ExitCode): $(([string]$sym.StdErr).Trim())")) }
+    if ($headRef -cne "refs/heads/$branch") { throw (New-PushRefusal "The worktree's HEAD is on '$headRef', not refs/heads/$branch; refusing to push.") }
 
     $head = Invoke-PushGit $hard @('rev-parse', '--verify', '-q', 'HEAD^{commit}')
     if ($head.ExitCode -ne 0 -or -not ([string]$head.StdOut).Trim()) { throw (New-PushRefusal 'HEAD has no commit to push.') }

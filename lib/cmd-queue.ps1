@@ -88,7 +88,7 @@ function Invoke-ApQueueCommand {
       $full = @{} + $item
       $full.Index = $index
       $full.RunId = $runId
-      if ($pr) { $full.HeadRef = $pr.HeadRef }
+      if ($pr) { $full.HeadRef = $pr.HeadRef; $full.IsFork = [bool]$pr.IsCrossRepository }
       $worktree = Get-ApWorktreePath -Workspace ([string]$config['workspace']) -Repo $item.Repo -Branch (Get-ApItemFolder -Item $full -Config $config -RunId $runId)
       $ci = if ($item.Jobs -contains 'fix_ci') { Get-QcCiLog $pr $item.Repo } else { @{ Log = ''; Note = '' } }
       $full.CiLogNote = $ci.Note
@@ -97,7 +97,7 @@ function Invoke-ApQueueCommand {
       $briefPath = Join-Path $runDir "$(([string]$item.Repo) -replace '/', '__')#$($item.Number)$story.md"
       $briefs.Add(@{ Path = $briefPath; Text = $brief })
       $out.Add([ordered]@{
-          index = $index; repo = $item.Repo; number = $item.Number; kind = $item.Kind; storyId = $item.StoryId
+          index = $index; repo = $item.Repo; number = $item.Number; kind = $item.Kind; storyId = $item.StoryId; storyIssue = $item.StoryIssue
           jobs = [string[]]@($item.Jobs); model = $item.Model; stale = [bool]$item.Stale; brief = $briefPath; worktree = $worktree
           # What `autopilot worktree prepare` needs: the real branch (head ref for a PR), the base to cut from, and whether the head is on a fork.
           branch = Get-ApItemBranch -Item $full -Config $config -RunId $runId
