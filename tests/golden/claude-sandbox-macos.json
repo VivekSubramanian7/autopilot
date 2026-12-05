@@ -6,20 +6,18 @@
   "excludedCommands": [
     "autopilot *",
     "git push origin *",
-    "gh pr create *",
-    "gh pr edit *",
-    "gh pr comment *",
     "gh pr view *",
     "gh pr diff *",
     "gh issue view *",
     "gh issue list *",
     "gh issue edit *",
-    "gh issue comment *",
+    "gh pr edit *",
     "gh api *"
   ],
   "filesystem": {
     "allowWrite": [
-      "<W>/**/.wt/**",
+      "<W>/*/.wt/**",
+      "<W>/.autopilot-bodies/**",
       "<TMP>",
       "<W>/*/.git/objects/**",
       "<W>/*/.git/refs/**",

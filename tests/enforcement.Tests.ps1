@@ -7,6 +7,11 @@ BeforeAll {
   function script:Ok($Out = '', $Err = '') { [pscustomobject]@{ ExitCode = 0; StdOut = $Out; StdErr = $Err } }
   function script:Bad($Err) { [pscustomobject]@{ ExitCode = 1; StdOut = ''; StdErr = $Err } }
   function script:Real([string]$Path) { (Resolve-ApPathManual $Path).TrimEnd('/') }
+  # A Claude Code Bash rule pattern as a regex: `*` is any text, and a trailing ` *` may also match nothing.   # spike: M5
+  function script:Test-BashRule([string]$Pattern, [string]$Command) {
+    $rx = [regex]::Escape($Pattern) -replace '\\ \\\*$', '(?: .*)?' -replace '\\\*', '.*'
+    $Command -cmatch "^$rx$"
+  }
 }
 
 Describe 'Get-ApDenyRules' {
@@ -39,6 +44,30 @@ Describe 'Get-ApDenyRules' {
   It 'has no duplicates' {
     $r = @(Get-ApDenyRules -Config (Cfg))
     @($r | Select-Object -Unique).Count | Should -Be $r.Count
+  }
+}
+
+Describe 'Edit and Read rules for the Claude tools' {
+  # The Write/Edit/Read tools are not Bash, so the Seatbelt lists may not cover them: the same paths are denied as tool rules.
+  BeforeAll { $script:C = Cfg @{ workspace = '/ws' } }
+  It 'denies Edit of the git config and hook paths and of the worktree .git file' {
+    $r = Get-ApDenyRules -Config $C
+    foreach ($p in '/ws/*/.git/config', '/ws/*/.git/hooks/**', '/ws/**/.wt/*/.git', "$(Real $HOME)/.gitconfig") { $r | Should -Contain "Edit(/$p)" }
+  }
+  It 'denies Read of the secret paths' {
+    $r = Get-ApDenyRules -Config $C
+    $r | Should -Contain "Read(/$(Real $HOME)/.ssh/**)"
+    $r | Should -Contain "Read(/$(Real $HOME)/.colima/**)"
+  }
+  It 'allows Edit of the bodies folder and of every worktree' {
+    Get-ApAllowRules -Config $C | Should -Be @('Edit(//ws/.autopilot-bodies/**)', 'Edit(//ws/*/.wt/**)')
+  }
+  It 'plans allow rules like deny rules: Area claude-allow, only managed rules removed' {
+    $c = @(Get-ApAllowRuleChanges -SettingsJson '{"permissions":{"allow":["Mine","Old"]}}' -Managed @('Old') -Desired @('A'))
+    $c[0].Area | Should -Be 'claude-allow'
+    $c[0].Add | Should -Be @('A')
+    $c[0].Remove | Should -Be @('Old')
+    @(Get-ApAllowRuleChanges -SettingsJson '{"permissions":{"allow":["A"]}}' -Managed @('A') -Desired @('A')).Count | Should -Be 0
   }
 }
 
@@ -105,9 +134,6 @@ Describe 'the agent-shell sandbox' {
     $plat.TempDir = "$Tmp/"
     $plat.ClaudeSettingsPath = $SettingsPath
     Mock Get-ApPlatformPaths -ModuleName Autopilot -MockWith { $plat.Clone() }.GetNewClosure()
-    $defs = Get-ApPlatformDefaults
-    $defs.AgentShellSupported = $true   # as if spike M7 passed
-    Mock Get-ApPlatformDefaults -ModuleName Autopilot -MockWith { $defs.Clone() }.GetNewClosure()
     function script:SbCfg([hashtable]$Override = @{}) { Cfg (Merge-ApHashtable -Base @{ workspace = $script:Ws } -Override $Override) }
   }
   AfterAll { if ($null -eq $script:OldHome) { Remove-Item Env:AUTOPILOT_HOME -ErrorAction SilentlyContinue } else { $env:AUTOPILOT_HOME = $script:OldHome } }
@@ -163,16 +189,40 @@ Describe 'the agent-shell sandbox' {
   It 'excludes gh pr merge only when merge is allowed somewhere' {
     (Get-ApAgentShellSandboxSettings -Config (SbCfg)).excludedCommands | Should -Not -Contain 'gh pr merge *'
   }
-  It 'covers every gh subcommand the templates use' {
+  It 'keeps gh read-only: no gh command that posts or creates is excluded' {
     $ex = (Get-ApAgentShellSandboxSettings -Config (SbCfg @{ merge = @{ allowed = $true } })).excludedCommands
-    $prefixes = $ex | ForEach-Object { $_ -replace ' \*$', '' }
-    $found = Get-ChildItem "$PSScriptRoot/../templates" -Recurse -Filter *.md |
-      Select-String -Pattern '\bgh ([a-z][a-z-]*)(?: ([a-z][a-z-]*))?' -AllMatches |
-      ForEach-Object { $_.Matches } | ForEach-Object { $_.Value } | Sort-Object -Unique
-    $found.Count | Should -BeGreaterThan 5
-    foreach ($inv in $found) {
-      @($prefixes | Where-Object { $inv -ceq $_ -or $inv.StartsWith("$_ ") }).Count | Should -BeGreaterThan 0 -Because "'$inv' must run outside the sandbox"
+    foreach ($bad in 'gh issue comment *', 'gh pr comment *', 'gh pr create *', 'gh pr review *', 'gh issue create *') { $ex | Should -Not -Contain $bad }
+    @($ex | Where-Object { $_ -like 'gh *' }) | Should -Be @('gh pr view *', 'gh pr diff *', 'gh issue view *', 'gh issue list *', 'gh issue edit *', 'gh pr edit *', 'gh api *', 'gh pr merge *')
+  }
+  It 'every gh and autopilot post command in the rendered prompts is allowed, and runs outside the sandbox' {
+    $cfg = SbCfg @{ merge = @{ allowed = $true }; reviewers = @('someone'); jobs = @{ update_from_main = @{ on = $true } } }
+    $ex = (Get-ApAgentShellSandboxSettings -Config $cfg).excludedCommands
+    $deny = @(Get-ApDenyRules -Config $cfg | Where-Object { $_ -like 'Bash(*)' } | ForEach-Object { $_.Substring(5, $_.Length - 6) })
+    $p = New-ApPrompts -Config $cfg
+    $text = (@($p.Run, $p.Planner, $p.Worker, $p.Mapper) + @($p.Agents.Values)) -join "`n"
+    $found = @([regex]::Matches($text, '`((?:gh|autopilot post) [^`\n]+)`') | ForEach-Object { $_.Groups[1].Value }) +
+      @([regex]::Matches($text, '(?m)^\s*((?:gh|autopilot post) .+)$') | ForEach-Object { $_.Groups[1].Value }) | Sort-Object -Unique
+    @($found | Where-Object { $_ -like 'gh *' }).Count | Should -BeGreaterThan 5
+    @($found | Where-Object { $_ -like 'autopilot post *' }).Count | Should -BeGreaterThan 5
+    foreach ($cmd in $found) {
+      @($deny | Where-Object { Test-BashRule $_ $cmd }) | Should -BeNullOrEmpty -Because "no deny rule may block '$cmd'"
+      @($ex | Where-Object { Test-BashRule $_ $cmd }).Count | Should -BeGreaterThan 0 -Because "'$cmd' needs GitHub, so it must run outside the sandbox"
     }
+  }
+  It 'the deny rules close gh''s file-reading flags and make gh api GET-only' {
+    $deny = @(Get-ApDenyRules -Config (SbCfg) | ForEach-Object { $_.Substring(5, $_.Length - 6) })
+    foreach ($cmd in 'gh issue edit 5 --body-file /x', 'gh pr edit 5 --body x', 'gh pr edit 5 -b x', 'gh api repos/o/r/issues -F body=@/x',
+      'gh api repos/o/r -f x=y', 'gh api graphql --field query=@q', 'gh api x --raw-field a=b', 'gh api x --input /x', 'gh api --input /x x',
+      'gh api x -X POST', 'gh api -X PATCH x', 'gh api --method POST x', 'gh issue edit 5 -T t', 'gh issue edit 5 --template t') {
+      @($deny | Where-Object { Test-BashRule $_ $cmd }).Count | Should -BeGreaterThan 0 -Because "'$cmd' must be denied"
+    }
+  }
+  It 'allows writes to the bodies folder and only to worktrees one level under each clone (ruling B)' {
+    $w = Real $Ws
+    $aw = (Get-ApAgentShellSandboxSettings -Config (SbCfg)).filesystem.allowWrite
+    $aw | Should -Contain "$w/.autopilot-bodies/**"
+    $aw | Should -Contain "$w/*/.wt/**"
+    $aw | Should -Not -Contain "$w/**/.wt/**"
   }
   It 'denies writes to every git config and hook path and the worktree .git file' {
     $w = Real $Ws
@@ -220,6 +270,15 @@ Describe 'the agent-shell sandbox' {
       $s.model | Should -Be 'opus'
       $s.permissions.allow | Should -Be @('Read')
       $s.permissions.deny | Should -Be @('Mine', 'New')
+    }
+    It 'claude-allow rewrites permissions.allow the same way' {
+      [void](New-Item -ItemType Directory -Path (Split-Path $SettingsPath) -Force)
+      Set-Content -LiteralPath $SettingsPath -Value '{"permissions":{"allow":["Read"],"deny":["X"]}}'
+      $r = Invoke-ApChange -Change @{ Area = 'claude-allow'; Action = 'update'; Add = @('Edit(//ws/**)'); Remove = @(); Managed = @('Edit(//ws/**)') }
+      $r.Result | Should -Be @('Edit(//ws/**)')
+      $s = Get-Content $SettingsPath -Raw | ConvertFrom-Json -AsHashtable
+      $s.permissions.allow | Should -Be @('Read', 'Edit(//ws/**)')
+      $s.permissions.deny | Should -Be @('X')
     }
     It 'creates a missing settings file' {
       $r = Invoke-ApChange -Change @{ Area = 'claude-deny'; Action = 'update'; Add = @('A'); Remove = @(); Managed = @('A') }

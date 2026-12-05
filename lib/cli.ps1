@@ -13,6 +13,7 @@ $ApCommands = [ordered]@{
   sweep    = 'Close issues whose stories are all merged.'
   worktree = 'Prepare, resolve or remove a queue item''s git worktree.'
   sandbox  = 'Build the sandbox image or run a command in it.'
+  post     = 'Post a comment, PR, review or reply from a file in the bodies folder.'
   map      = 'Build or refresh the knowledge map for a repo.'
   state    = 'Show or edit the run state.'
   help     = 'Show this list.'
@@ -90,6 +91,22 @@ function Invoke-ApCliSandbox([string[]]$Arguments) {
   Invoke-ApSandboxCommand -Action $action -Item $parsed.Options.item -Command $argv
 }
 
+function Invoke-ApCliPost([string[]]$Arguments) {
+  # --draft is the one flag without a value; --comment-id is spelled with a dash, which the option parser's names don't allow.
+  $rest = [System.Collections.Generic.List[string]]::new()
+  $draft = $false
+  for ($i = 0; $i -lt $Arguments.Count; $i++) {
+    if ($Arguments[$i] -ceq '--draft') { $draft = $true; continue }
+    $rest.Add($(if ($Arguments[$i] -ceq '--comment-id') { '--comment_id' } else { $Arguments[$i] }))
+    if ($i + 1 -lt $Arguments.Count) { $i++; $rest.Add($Arguments[$i]) }
+  }
+  Invoke-ApCliWithOptions 'post' $rest.ToArray() @('repo', 'kind', 'file') @('target', 'base', 'head', 'title', 'comment_id') {
+    param($o)
+    Invoke-ApPostCommand -Repo $o.repo -Kind $o.kind -File $o.file -Target ([string]$o.target) -Base ([string]$o.base) -Head ([string]$o.head) `
+      -Title ([string]$o.title) -CommentId ([string]$o.comment_id) -Draft:$draft
+  }
+}
+
 function Invoke-ApCliLock([string[]]$Arguments) {
   if ($Arguments.Count -ne 1 -or $Arguments[0] -cnotin 'acquire', 'release') { Write-Error 'autopilot lock: usage: autopilot lock acquire|release' -ErrorAction Continue; return 1 }
   Invoke-ApLockCommand -Action $Arguments[0]
@@ -114,6 +131,7 @@ function Invoke-ApCli {
   if ($Command -eq 'worktree') { return Invoke-ApCliWorktree -Arguments $Arguments }
   if ($Command -eq 'lock') { return Invoke-ApCliLock -Arguments $Arguments }
   if ($Command -eq 'sandbox') { return Invoke-ApCliSandbox -Arguments $Arguments }
+  if ($Command -eq 'post') { return Invoke-ApCliPost -Arguments $Arguments }
   Write-Host "autopilot: '$Command' isn't wired up yet (arguments: $($Arguments -join ' '))"
   return 1
 }

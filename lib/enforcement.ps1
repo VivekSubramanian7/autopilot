@@ -9,22 +9,29 @@ $ApSandboxRegistries = @('registry.npmjs.org', 'pypi.org', 'files.pythonhosted.o
 # Commands that run outside the sandbox. An excluded command runs with no sandbox at all, so these are exact prefixes, never a
 # bare `git` or `gh` (`git -c alias.x='!cmd'`, `gh alias set --shell` and `gh extension` would run anything unsandboxed).
 # `git push origin *` rather than `git push *`: a push to a local path runs that repo's hooks on the host.
-# The gh entries are the subcommands templates/*.md use; enforcement.Tests.ps1 checks that every one is covered.
-# `gh pr merge *` is added only when merge is allowed in some repo (Get-ApAgentShellSandboxSettings).
+# gh is read-only here: every GitHub write goes through `autopilot post` (covered by `autopilot *`), which reads bodies only
+# from the bodies folder. Unsandboxed gh could read any file and post it, so Get-ApDenyRules closes gh's file-reading flags
+# and makes `gh api` GET-only. issue edit / pr edit are for labels and reviewers. The list is what the rendered prompts use;
+# enforcement.Tests.ps1 checks every gh command in them. `gh pr merge *` is added only when merge is allowed in some repo.
 $ApSandboxExcludedCommands = @(   # spike: M7
   'autopilot *'
   'git push origin *'
-  'gh pr create *'
-  'gh pr edit *'
-  'gh pr comment *'
   'gh pr view *'
   'gh pr diff *'
   'gh issue view *'
   'gh issue list *'
   'gh issue edit *'
-  'gh issue comment *'
+  'gh pr edit *'
   'gh api *'
 )
+
+# The folder agents write post bodies to (with the Write tool), read only by `autopilot post`.
+function Get-ApBodiesDir {
+  [CmdletBinding()]
+  [OutputType([string])]
+  param([Parameter(Mandatory)][System.Collections.IDictionary]$Config)
+  Join-Path ([string]$Config['workspace']) '.autopilot-bodies'
+}
 
 # True when merge.allowed is true in at least one configured repo (the queue still decides per repo).
 function Test-EnfMergeAllowed([System.Collections.IDictionary]$Config) {
@@ -51,9 +58,26 @@ function Get-ApDenyRules {
   foreach ($p in 'git -c *', 'git config *', 'git worktree *', 'git submodule *', 'gh alias *', 'gh extension *', 'gh auth *') { $rules.Add("Bash($p)") }
   # --web opens $BROWSER, which would run outside the sandbox through an excluded gh command.
   foreach ($p in 'gh *--web*', 'gh * -w', 'gh * -w *') { $rules.Add("Bash($p)") }
+  # gh's file-reading flags (bodies, fields, input, templates) and every gh api method but GET: gh runs outside the sandbox.
+  foreach ($p in 'gh * --body-file*', 'gh * --body*', 'gh * -b*', 'gh * -F*', 'gh * --field*', 'gh * -f*', 'gh * --raw-field*',
+    'gh * --input*', 'gh * --template*', 'gh * -T*', 'gh api * -X*', 'gh api -X*', 'gh api * --method*', 'gh api --method*') { $rules.Add("Bash($p)") }
   if (-not (Test-EnfMergeAllowed $Config)) { $rules.Add('Bash(gh pr merge *)') }
   foreach ($c in @((Get-ApPlatformDefaults).DenyCommands)) { $rules.Add("Bash($c *)") }
+  # The Edit/Write and Read tools are not Bash, so the Seatbelt lists may not bind them: deny the same paths as tool rules.
+  # `//` starts an absolute path in a permission rule.   # spike: M5
+  $fs = Get-EnfSandboxPaths $Config
+  foreach ($p in $fs.DenyWrite) { $rules.Add("Edit(/$p)") }
+  foreach ($p in $fs.DenyRead) { $rules.Add("Read(/$p)"); if ($p -notmatch '[*?\[]') { $rules.Add("Read(/$p/**)") } }
   [string[]]@($rules | Select-Object -Unique)
+}
+
+# Edit/Write allow rules for the bodies folder and every worktree, so the tools need no prompt there.   # spike: M5
+function Get-ApAllowRules {
+  [CmdletBinding()]
+  [OutputType([string[]])]
+  param([Parameter(Mandatory)][System.Collections.IDictionary]$Config)
+  $fs = Get-EnfSandboxPaths $Config
+  [string[]]@("Edit(/$($fs.Bodies)/**)", "Edit(/$($fs.Workspace)/*/.wt/**)")
 }
 
 # Parses settings.json text. Empty text (no file) is an empty map; anything that is not a JSON object returns $null.
@@ -64,11 +88,23 @@ function ConvertFrom-EnfSettings([string]$Json) {
   $s
 }
 
-function Get-EnfDenyList([System.Collections.IDictionary]$Settings) {
-  if ($Settings['permissions'] -is [System.Collections.IDictionary]) { [string[]]@($Settings['permissions']['deny'] | Where-Object { $null -ne $_ }) } else { [string[]]@() }
+function Get-EnfRuleList([System.Collections.IDictionary]$Settings, [string]$Key) {
+  if ($Settings['permissions'] -is [System.Collections.IDictionary]) { [string[]]@($Settings['permissions'][$Key] | Where-Object { $null -ne $_ }) } else { [string[]]@() }
 }
 
-# One change, or nothing. Only rules listed in Managed are ever removed; a wanted rule the user already had stays theirs.
+# One change, or nothing, for permissions.<Key>. Only rules listed in Managed are ever removed; a wanted rule the user
+# already had stays theirs.
+function Get-EnfRuleChanges([string]$Area, [string]$Key, [string]$SettingsJson, [string[]]$Managed, [string[]]$Desired) {
+  $settings = ConvertFrom-EnfSettings $SettingsJson
+  $existing = if ($null -ne $settings) { Get-EnfRuleList $settings $Key } else { [string[]]@() }
+  $add = [string[]]@($Desired | Where-Object { $_ -cnotin $existing })
+  $remove = [string[]]@($Managed | Where-Object { $_ -cnotin $Desired -and $_ -cin $existing })
+  $newManaged = [string[]]@($Desired | Where-Object { $_ -cin $Managed -or $_ -cin $add })
+  $same = (@($newManaged) -join "`n") -ceq (@($Managed) -join "`n")
+  if ($null -ne $settings -and $add.Count -eq 0 -and $remove.Count -eq 0 -and $same) { return }
+  @{ Area = $Area; Action = 'update'; Path = (Get-ApPlatformPaths).ClaudeSettingsPath; Add = $add; Remove = $remove; Managed = $newManaged }
+}
+
 function Get-ApDenyRuleChanges {
   [CmdletBinding()]
   param(
@@ -76,14 +112,18 @@ function Get-ApDenyRuleChanges {
     [AllowEmptyCollection()][string[]]$Managed = @(),
     [AllowEmptyCollection()][string[]]$Desired = @()
   )
-  $settings = ConvertFrom-EnfSettings $SettingsJson
-  $existing = if ($null -ne $settings) { Get-EnfDenyList $settings } else { [string[]]@() }
-  $add = [string[]]@($Desired | Where-Object { $_ -cnotin $existing })
-  $remove = [string[]]@($Managed | Where-Object { $_ -cnotin $Desired -and $_ -cin $existing })
-  $newManaged = [string[]]@($Desired | Where-Object { $_ -cin $Managed -or $_ -cin $add })
-  $same = (@($newManaged) -join "`n") -ceq (@($Managed) -join "`n")
-  if ($null -ne $settings -and $add.Count -eq 0 -and $remove.Count -eq 0 -and $same) { return }
-  @{ Area = 'claude-deny'; Action = 'update'; Path = (Get-ApPlatformPaths).ClaudeSettingsPath; Add = $add; Remove = $remove; Managed = $newManaged }
+  Get-EnfRuleChanges 'claude-deny' 'deny' $SettingsJson $Managed $Desired
+}
+
+# Same as Get-ApDenyRuleChanges, for permissions.allow (state managedAllowRules).
+function Get-ApAllowRuleChanges {
+  [CmdletBinding()]
+  param(
+    [AllowEmptyString()][string]$SettingsJson = '',
+    [AllowEmptyCollection()][string[]]$Managed = @(),
+    [AllowEmptyCollection()][string[]]$Desired = @()
+  )
+  Get-EnfRuleChanges 'claude-allow' 'allow' $SettingsJson $Managed $Desired
 }
 
 function Get-ApRulesetPayload {
@@ -131,6 +171,31 @@ function Resolve-EnfSandboxPath([string]$Path) {
   (@($real) + @($missing) + $tail) -join '/'
 }
 
+# The real-path filesystem lists, shared by the sandbox block and the Edit/Read tool rules. Let W be the real workspace.
+# Clone layout: W/<owner>__<repo> with worktrees in its .wt/<folder> (lib/worktree.ps1), so W/*/.wt/** is every worktree
+# (pre-flight F34, narrowed from W/**/.wt/** by controller ruling).
+function Get-EnfSandboxPaths([System.Collections.IDictionary]$Config) {
+  $plat = Get-ApPlatformPaths
+  $defaults = Get-ApPlatformDefaults
+  $paths = Get-ApPaths
+  $w = Resolve-EnfSandboxPath ([string]$Config['workspace'])
+  $bodies = Resolve-EnfSandboxPath (Get-ApBodiesDir -Config $Config)
+  $allowWrite = @("$w/*/.wt/**", "$bodies/**", (Resolve-EnfSandboxPath $plat.TempDir)) +
+    @('objects/**', 'refs/**', 'logs/**', 'worktrees/**', 'packed-refs*' | ForEach-Object { "$w/*/.git/$_" })
+  $denyWrite = @('config', 'hooks/**', 'info/**', 'modules/**', 'worktrees/*/config.worktree', 'worktrees/*/gitdir', 'worktrees/*/commondir' |
+      ForEach-Object { "$w/*/.git/$_" }) + @("$w/**/.wt/*/.git") +
+    @(@($plat.SandboxDenyWritePaths) + @($defaults.ExtraSandboxDenyPaths) | ForEach-Object { Resolve-EnfSandboxPath $_ }) +
+    @((Resolve-EnfSandboxPath $paths.Config), (Resolve-EnfSandboxPath $paths.State))   # audits go through `autopilot state audited`
+  $denyRead = @(@($plat.SecretReadDenyPaths) + @($defaults.ExtraSandboxDenyPaths) | ForEach-Object { Resolve-EnfSandboxPath $_ })
+  @{
+    Workspace  = $w
+    Bodies     = $bodies
+    AllowWrite = [string[]]@($allowWrite | Select-Object -Unique)
+    DenyWrite  = [string[]]@($denyWrite | Select-Object -Unique)
+    DenyRead   = [string[]]@($denyRead | Select-Object -Unique)
+  }
+}
+
 # The Claude Code sandbox block for the top-level `sandbox` key of settings.json, or $null when the top-level
 # sandbox.agent_shell resolves to off (pre-flight F35: top-level only, because there is one user-level settings file).
 function Get-ApAgentShellSandboxSettings {
@@ -143,18 +208,7 @@ function Get-ApAgentShellSandboxSettings {
   }
   if ($shell -ne $true) { return $null }
 
-  $plat = Get-ApPlatformPaths
-  $defaults = Get-ApPlatformDefaults
-  $paths = Get-ApPaths
-  $w = Resolve-EnfSandboxPath ([string]$Config['workspace'])
-  # Clone layout: <workspace>/<owner>__<repo> with worktrees in its .wt/<folder> (lib/worktree.ps1).
-  $allowWrite = @("$w/**/.wt/**", (Resolve-EnfSandboxPath $plat.TempDir)) +   # pre-flight F34
-    @('objects/**', 'refs/**', 'logs/**', 'worktrees/**', 'packed-refs*' | ForEach-Object { "$w/*/.git/$_" })
-  $denyWrite = @('config', 'hooks/**', 'info/**', 'modules/**', 'worktrees/*/config.worktree', 'worktrees/*/gitdir', 'worktrees/*/commondir' |
-      ForEach-Object { "$w/*/.git/$_" }) + @("$w/**/.wt/*/.git") +
-    @(@($plat.SandboxDenyWritePaths) + @($defaults.ExtraSandboxDenyPaths) | ForEach-Object { Resolve-EnfSandboxPath $_ }) +
-    @((Resolve-EnfSandboxPath $paths.Config), (Resolve-EnfSandboxPath $paths.State))   # audits go through `autopilot state audited`
-  $denyRead = @(@($plat.SecretReadDenyPaths) + @($defaults.ExtraSandboxDenyPaths) | ForEach-Object { Resolve-EnfSandboxPath $_ })
+  $fs = Get-EnfSandboxPaths $Config
   $excluded = @($ApSandboxExcludedCommands) + @(if (Test-EnfMergeAllowed $Config) { 'gh pr merge *' })
 
   [ordered]@{   # spike: M7 (key names and path forms)
@@ -164,9 +218,9 @@ function Get-ApAgentShellSandboxSettings {
     failIfUnavailable        = $true
     excludedCommands         = [string[]]$excluded
     filesystem               = [ordered]@{
-      allowWrite = [string[]]@($allowWrite | Select-Object -Unique)
-      denyWrite  = [string[]]@($denyWrite | Select-Object -Unique)
-      denyRead   = [string[]]@($denyRead | Select-Object -Unique)
+      allowWrite = $fs.AllowWrite
+      denyWrite  = $fs.DenyWrite
+      denyRead   = $fs.DenyRead
     }
     # allowUnixSockets stays unset, so every Unix socket (Colima's docker.sock included) stays blocked.
     network                  = [ordered]@{
@@ -238,16 +292,18 @@ function Update-EnfSettingsFile([scriptblock]$Update) {
   }
 }
 
-function Invoke-EnfDenyChange($Change) {
+# claude-deny and claude-allow: rewrites permissions.deny or permissions.allow. Result is the new managed list for state.
+function Invoke-EnfRuleChange($Change) {
+  $key = if ($Change.Area -eq 'claude-allow') { 'allow' } else { 'deny' }
   $add = [string[]]@($Change.Add)
   $remove = [string[]]@($Change.Remove)
   $err = Update-EnfSettingsFile {
     param($s)
     if ($s['permissions'] -isnot [System.Collections.IDictionary]) { $s['permissions'] = [ordered]@{} }
-    $deny = [System.Collections.Generic.List[string]]::new()
-    foreach ($r in (Get-EnfDenyList $s)) { if ($r -cnotin $remove) { $deny.Add($r) } }
-    foreach ($r in $add) { if (-not $deny.Contains($r)) { $deny.Add($r) } }
-    $s['permissions']['deny'] = [string[]]$deny.ToArray()
+    $list = [System.Collections.Generic.List[string]]::new()
+    foreach ($r in (Get-EnfRuleList $s $key)) { if ($r -cnotin $remove) { $list.Add($r) } }
+    foreach ($r in $add) { if (-not $list.Contains($r)) { $list.Add($r) } }
+    $s['permissions'][$key] = [string[]]$list.ToArray()
   }
   if ($err) { return @{ Result = $null; Finding = (New-ChangeFinding 'error' 'enforcement.claude_deny_rules' $err) } }
   @{ Result = [string[]]@($Change.Managed); Finding = $null }

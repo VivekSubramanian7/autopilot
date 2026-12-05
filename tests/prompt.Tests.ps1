@@ -5,6 +5,7 @@ BeforeAll {
   function script:New-PromptConfig([string]$Name) {
     $c = Get-ApDefaultConfig
     $c.repos = @([ordered]@{ name = 'o/r' })
+    $c.workspace = '/ws'   # the bodies folder is under the workspace; a fixed one keeps the goldens machine-independent
     switch ($Name) {
       'defaults' { }
       'merge' {
@@ -315,7 +316,7 @@ Describe 'Controller rulings' {
     Assert-Has $p.Worker 'exactly one review'
     Assert-Has $p.Worker '"event": "COMMENT"'
     Assert-Has $p.Worker '"comments": ['
-    Assert-Has $p.Worker 'gh api --method POST repos/<owner/repo>/pulls/<n>/reviews --input -'
+    Assert-Has $p.Worker 'autopilot post --repo <owner/repo> --kind review --target <n> --file <run-id>-<index>-review.json'
     Assert-Has $p.Worker 'Never post inline comments outside that review'
   }
 
@@ -326,5 +327,45 @@ Describe 'Controller rulings' {
 
   It 'ruling 4: workers never touch .git, git worktree/config/submodule, or paths outside the worktree' {
     foreach ($s in '`.git` file', '`git worktree`', '`git config`', '`git submodule`', 'outside your worktree') { Assert-Has $p.Worker "$s" }
+  }
+}
+
+Describe 'Task 12 rulings 2: every GitHub write goes through autopilot post' {
+  BeforeAll {
+    $script:p = New-ApPrompts -Config (New-PromptConfig 'defaults')
+    $script:m = New-ApPrompts -Config (New-PromptConfig 'merge')
+  }
+
+  It 'no prompt passes a body by heredoc, stdin or a gh body file' {
+    foreach ($t in (Get-AllText $p) + (Get-AllText $m)) {
+      foreach ($bad in '<<', '--body-file', '--input', 'on stdin', '-F body', 'gh issue comment', 'gh pr comment', 'gh pr create', '--method POST', '--method PATCH') {
+        Assert-HasNot $t $bad
+      }
+    }
+  }
+
+  It 'run lead: posts failure notes and the summary, and updates the summary, through autopilot post' {
+    Assert-Has $p.Run 'autopilot post --repo <owner/repo> --kind issue-comment --target <log-issue> --file <run-id>-summary-<owner>__<repo>.md'
+    Assert-Has $p.Run 'autopilot post --repo <owner/repo> --kind summary-update --target <log-issue> --comment-id <id> --file <run-id>-summary-<owner>__<repo>.md'
+    Assert-Has $p.Run '/ws/.autopilot-bodies/'
+  }
+
+  It 'planner: validates the plan file in the bodies folder, then posts that same file' {
+    Assert-Has $p.Planner 'autopilot plan validate --repo <owner/repo> --file /ws/.autopilot-bodies/<run-id>-<index>-plan.md'
+    Assert-Has $p.Planner 'autopilot post --repo <owner/repo> --kind issue-comment --target <n> --file <run-id>-<index>-plan.md'
+  }
+
+  It 'worker: opens the story PR, replies on review threads and notes through autopilot post' {
+    Assert-Has $p.Worker 'autopilot post --repo <owner/repo> --kind pr-create --base <default branch> --head agent/issue-<n>-<story-id> --title "<story title>" --file <run-id>-<index>-pr.md'
+    Assert-Has $p.Worker 'autopilot post --repo <owner/repo> --kind review-reply --target <n> --comment-id <comment-id> --file <run-id>-<index>-reply-<comment-id>.md'
+    Assert-Has $p.Worker 'autopilot post --repo <owner/repo> --kind pr-comment --target <n> --file <run-id>-<index>-note.md'
+    Assert-Has $p.Worker 'autopilot post --repo <owner/repo> --kind issue-comment --target <n> --file <run-id>-<index>-note.md'
+    Assert-Has $p.Worker '<!-- autopilot:pr -->'
+  }
+
+  It 'every agent that posts can write its body files' {
+    foreach ($name in 'implementer', 'implementer-escalation', 'knowledge', 'planner', 'reviewer') {
+      (Get-FrontMatter $p.Agents[$name]).tools | Should -Match '\bWrite\b' -Because $name
+    }
   }
 }

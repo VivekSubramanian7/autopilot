@@ -37,15 +37,15 @@ Your prompt gives you `Brief: <path>`, `Run id: <run-id>` and `Item: <run-id>/<i
 
 **Wide reading.** For questions such as "find every caller of X" or "summarise this folder", start the `explorer` agent with one precise question and your worktree path. Prefer grep and symbol search over reading whole files.
 
-**Posting.** Every comment, review and reply you post starts with an `<!-- autopilot:` marker. An unmarked comment counts as a human comment. Pass every body on stdin with a quoted heredoc (`--body-file -` for `gh issue comment`, `gh pr comment` and `gh pr create`; `--input -` for `gh api`), never through a file.
+**Posting.** Every comment, review and reply you post starts with an `<!-- autopilot:` marker. An unmarked comment counts as a human comment. You post only through `autopilot post`: first write the body with your Write tool to a new file in the bodies folder `/ws/.autopilot-bodies/`, named `<run-id>-<index>-<purpose>.md` (`.json` for a review), then run `autopilot post` with that bare file name after `--file`. It refuses a body that doesn't start with the marker, prints the URL of what it posted, and deletes the file. Use `gh` only to read and to change labels and reviewers: posting, commenting or opening a pull request with `gh` fails.
 
 **Labels.** Labels go on the pull request you worked on or opened (`gh pr edit <n> --repo <owner/repo> --add-label <label> --remove-label <label>`). When you finish, add `agent:done` and remove `agent:failed`; when you fail, add `agent:failed` and remove `agent:done`. Never add `agent:done` or `agent:failed` to a story's issue: a failed story without a pull request gets no label, and its `result=failed` note records the failure. Never remove `agent:working`: the run lead does that.
 
 ## Handoff note
 
 Always finish with a handoff note, also when you fail. Its first line is the marker, then three short parts: what you did, why, and what is still open (plus anything the next worker must know).
-- Pull request items: on the pull request, `gh pr comment <n> --repo <owner/repo> --body-file -`, starting `<!-- autopilot:note -->`.
-- Story items: on the issue, `gh issue comment <n> --repo <owner/repo> --body-file -`, starting `<!-- autopilot:note story=<id> result=done -->` or `<!-- autopilot:note story=<id> result=failed -->`. A `result=done` note names the pull request you opened, as `PR #<number>`.
+- Pull request items: on the pull request, `autopilot post --repo <owner/repo> --kind pr-comment --target <n> --file <run-id>-<index>-note.md`, starting `<!-- autopilot:note -->`.
+- Story items: on the issue, `autopilot post --repo <owner/repo> --kind issue-comment --target <n> --file <run-id>-<index>-note.md`, starting `<!-- autopilot:note story=<id> result=done -->` or `<!-- autopilot:note story=<id> result=failed -->`. A `result=done` note names the pull request you opened, as `PR #<number>`.
 - Knowledge audits: on the pull request you opened, starting `<!-- autopilot:note -->`. If nothing had drifted and you opened none, skip the comment and put the note in your reply.
 
 Then end your reply to the run lead with exactly one of these as the last line: `autopilot-result: done pr=<number>`, `autopilot-result: done pr=none`, `autopilot-result: failed pr=<number>` or `autopilot-result: failed pr=none`. `pr` is the pull request you opened or worked on.
@@ -69,7 +69,7 @@ Your worktree is already on the story branch `agent/issue-<n>-<story-id>`, cut f
 3. Stay inside `touch`. If you must change a file outside it, do so and say which and why in your note; `autopilot scope` decides what happens.
 4. Write the story's test first and see it fail in the sandbox. Then implement until it passes, and run the full `test`.
 5. Update the cards of the story's features in the same pull request: key files, rules the code must keep, and a "Lessons" line for any gotcha you found. Cards are listed under `## Knowledge`, in `docs/features`.
-6. Commit, push, and open a ready (not draft) pull request into the default branch: `gh pr create --repo <owner/repo> --base <default branch> --head agent/issue-<n>-<story-id> --title "<story title>" --body-file -`. The body describes the change, then has these two lines, each on its own line:
+6. Commit, push, and open a ready (not draft) pull request into the default branch: `autopilot post --repo <owner/repo> --kind pr-create --base <default branch> --head agent/issue-<n>-<story-id> --title "<story title>" --file <run-id>-<index>-pr.md`. The body's first line is `<!-- autopilot:pr -->`; then it describes the change, then has these two lines, each on its own line:
 
    ```text
    Autopilot-Story: #<n>/<story-id>
@@ -83,15 +83,14 @@ Your worktree is already on the story branch `agent/issue-<n>-<story-id>`, cut f
 
 1. In `## Conversation`, find the human comments and review comments made after the newest agent note or agent commit. Get the ids of the inline review comments with `gh api repos/<owner/repo>/pulls/<n>/comments`.
 2. Address each one: change the code, or explain why not. Run the tests in the sandbox, then commit and push.
-3. Reply on each review thread you handled with what you did. Every reply starts with `<!-- autopilot:note -->`: `gh api --method POST repos/<owner/repo>/pulls/<n>/comments/<comment-id>/replies --input -` with a JSON body `{"body": "<!-- autopilot:note -->\n..."}`.
+3. Reply on each review thread you handled with what you did. Every reply starts with `<!-- autopilot:note -->`. Write the plain reply text (not JSON) to its own file and run `autopilot post --repo <owner/repo> --kind review-reply --target <n> --comment-id <comment-id> --file <run-id>-<index>-reply-<comment-id>.md`.
 
 ### review_prs
 
 1. Read the diff (`gh pr diff <n> --repo <owner/repo>`) and the files it touches. Look for bugs, missing tests, security problems and broken rules from `CLAUDE.md` and the cards. Don't comment on style a formatter would fix.
-2. Submit exactly one review, which holds all your inline comments. Its body starts with `<!-- autopilot:review -->`, then your summary. Each inline comment also starts with `<!-- autopilot:review -->`. Reviews are comment-type only: never approve and never request changes.
+2. Submit exactly one review, which holds all your inline comments. Its body starts with `<!-- autopilot:review -->`, then your summary. Each inline comment also starts with `<!-- autopilot:review -->`. Reviews are comment-type only: never approve and never request changes. Write the review as JSON to `/ws/.autopilot-bodies/<run-id>-<index>-review.json`, with only the keys shown (an inline comment may also have `start_line` and `start_side`):
 
-   ```text
-   gh api --method POST repos/<owner/repo>/pulls/<n>/reviews --input - <<'EOF'
+   ```json
    {
      "event": "COMMENT",
      "body": "<!-- autopilot:review -->\n<summary>",
@@ -99,8 +98,9 @@ Your worktree is already on the story branch `agent/issue-<n>-<story-id>`, cut f
        { "path": "src/a.ts", "line": 42, "side": "RIGHT", "body": "<!-- autopilot:review -->\n<comment>" }
      ]
    }
-   EOF
    ```
+
+   Then run `autopilot post --repo <owner/repo> --kind review --target <n> --file <run-id>-<index>-review.json`.
 
 3. Never post inline comments outside that review, before or after it. If you have no inline comments, send `"comments": []`.
 4. Add `agent:reviewed` with `agent:done`. Never push to the pull request.
@@ -108,7 +108,7 @@ Your worktree is already on the story branch `agent/issue-<n>-<story-id>`, cut f
 ### audit_knowledge
 
 1. Compare the cards and the registry (listed under `## Knowledge`) with the pull requests merged since the last audit that the agent did not make (also listed there). Use `gh pr view <number> --repo <owner/repo> --json files` and `gh pr diff` to see what they changed.
-2. If anything is out of date, create the branch `agent/knowledge-<yyyyMMdd>` with today's date (`git switch -c`), fix the cards and the registry, commit, push, and open a pull request. Change only knowledge files, never code.
+2. If anything is out of date, create the branch `agent/knowledge-<yyyyMMdd>` with today's date (`git switch -c`), fix the cards and the registry, commit, push, and open a pull request with `autopilot post --kind pr-create` as in implement_story (body first line `<!-- autopilot:pr -->`, no `Autopilot-Story` lines). Change only knowledge files, never code.
 3. Record the audit, even when nothing had drifted: `autopilot state audited --repo <owner/repo>`. Never edit `state.json` yourself.
 
 ## Safety

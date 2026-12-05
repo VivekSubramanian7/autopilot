@@ -2,7 +2,7 @@
 # Run state: one JSON file under the data dir. Later tasks add fields (Task 14, Task 14A); readers merge defaults, so older files stay valid.
 
 function Get-ApDefaultState {
-  @{ logIssues = @{}; managedDenyRules = @(); managedAgentFiles = @(); lastAudit = @{}; schedule = $null; skippedSteps = @() }
+  @{ logIssues = @{}; managedDenyRules = @(); managedAllowRules = @(); managedAgentFiles = @(); lastAudit = @{}; schedule = $null; skippedSteps = @() }
 }
 
 function Read-ApState {

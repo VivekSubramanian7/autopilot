@@ -120,6 +120,9 @@ function Invoke-ApLockCommand {
     $config = Read-ApConfig -Path $paths.Config
     $maxAge = (ConvertFrom-ApDuration ([string]$config['run']['max_duration'])) + [TimeSpan]::FromMinutes(30)
     $runId = (Get-SchLocalTime $config['schedule'] $Now).ToString('yyyyMMdd-HHmmss', [cultureinfo]::InvariantCulture)
+    # Agents write post bodies here (`autopilot post`); the sandbox may write inside it but not create it in the workspace.
+    $bodies = Get-ApBodiesDir -Config $config
+    if (-not (Test-Path -LiteralPath $bodies -PathType Container)) { [void](New-Item -ItemType Directory -Path $bodies -Force) }
   } catch {
     Write-Error -Message (Protect-ApText "autopilot lock: $($_.Exception.Message)") -ErrorAction Continue
     return 1

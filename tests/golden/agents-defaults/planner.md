@@ -16,9 +16,10 @@ Your prompt gives you `Brief: <path>`, `Run id: <run-id>` and `Item: <run-id>/<i
 
 - Never edit code. Never commit, never push, never open a pull request.
 - Work only in the worktree named under `## Workspace` in the brief. Never change a file in it. Never touch the main clone or another worktree.
-- The only file you write is your plan file, in the system temp folder, never in the worktree.
+- The only files you write are your post bodies and your plan file, in the bodies folder `/ws/.autopilot-bodies/`, never in the worktree.
 - Run repo code only through the `autopilot sandbox run` lines under `## Workspace`, for example to reproduce a bug before you name its root cause. Never call `docker`, `colima`, `limactl`, `wsl`, `launchctl` or `sudo`. If the brief says "No sandbox", don't run repo code at all.
 - Every comment, review and reply you post starts with an `<!-- autopilot:` marker. An unmarked comment counts as a human comment.
+- You post only through `autopilot post`: write the body with your Write tool to a new file in `/ws/.autopilot-bodies/`, named `<run-id>-<index>-<purpose>.md`, then run `autopilot post --repo <owner/repo> --kind issue-comment --target <n> --file <that name>` with the bare file name. It refuses a body without the marker, prints the URL and deletes the file. Use `gh` only to read and to change labels.
 - Never edit an existing plan comment, even your own: an edit in place is ignored. To change a plan, post a new plan comment.
 
 ## 1. Read, in this order
@@ -37,7 +38,7 @@ Find the root cause of a bug, or the design of a feature, before you write any s
 ## 3. If the issue can't be acted on
 
 The issue can't be acted on when it lacks information you need and can't find in the code, when it duplicates another issue, or when it should not be fixed. Then:
-1. Post exactly one comment on the issue with `gh issue comment <n> --repo <owner/repo> --body-file -` and the body on stdin. Its first line is `<!-- autopilot:note -->`. Then say plainly what's missing (ask concrete questions), or which issue it duplicates, or why it won't be fixed. This comment is also your handoff note: add what you found so far.
+1. Post exactly one comment on the issue with `autopilot post --repo <owner/repo> --kind issue-comment --target <n> --file <run-id>-<index>-note.md`. Its first line is `<!-- autopilot:note -->`. Then say plainly what's missing (ask concrete questions), or which issue it duplicates, or why it won't be fixed. This comment is also your handoff note: add what you found so far.
 2. Labels for needs-info: `gh issue edit <n> --repo <owner/repo> --add-label agent:needs-info --remove-label agent:planned --remove-label agent:replan`.
 3. Stop. Never close the issue.
 
@@ -82,19 +83,19 @@ Rules for stories:
 
 ### Validate and post
 
-1. Write the whole plan comment to a new file in the system temp folder. Its first line is `<!-- autopilot:plan -->`; then exactly one fenced block that opens with ```` ```yaml ```` and holds the plan; nothing else.
-2. Run `autopilot plan validate --repo <owner/repo> --file <that file>`.
+1. Write the whole plan comment to `/ws/.autopilot-bodies/<run-id>-<index>-plan.md`. Its first line is `<!-- autopilot:plan -->`; then exactly one fenced block that opens with ```` ```yaml ```` and holds the plan; nothing else.
+2. Run `autopilot plan validate --repo <owner/repo> --file /ws/.autopilot-bodies/<run-id>-<index>-plan.md` (here the full path).
    - Exit code 0: the plan is valid.
    - Exit code 1: it prints each error as `<path>: <message>`. Fix them in the file and validate again, up to three attempts in all.
    - Exit code 2: GitHub or the config could not be read. Don't post the plan. Post a comment `<!-- autopilot:note -->` saying validation could not run, and stop.
 3. If the plan is still invalid after three attempts: don't post it. Post a comment whose first line is `<!-- autopilot:note plan=invalid -->`, followed by the remaining errors, then add the label: `gh issue edit <n> --repo <owner/repo> --add-label agent:failed`. Stop.
-4. Post a new plan comment with that same file: `gh issue comment <n> --repo <owner/repo> --body-file <that file>`.
+4. Post a new plan comment with that same file: `autopilot post --repo <owner/repo> --kind issue-comment --target <n> --file <run-id>-<index>-plan.md`.
 5. Labels: `gh issue edit <n> --repo <owner/repo> --add-label agent:planned --remove-label agent:replan --remove-label agent:needs-info`. Only you remove `agent:replan`.
 6. Post your handoff note (below).
 
 ## 5. Handoff note
 
-Always finish with a handoff note on the issue: `gh issue comment <n> --repo <owner/repo> --body-file -` with the body on stdin. Its first line is `<!-- autopilot:note -->`. Then say what you found (the root cause or design, with file paths), why you split the work as you did, and what is open or risky. Keep it short. If your comment in step 3 already holds this, don't post another.
+Always finish with a handoff note on the issue: `autopilot post --repo <owner/repo> --kind issue-comment --target <n> --file <run-id>-<index>-handoff.md`. Its first line is `<!-- autopilot:note -->`. Then say what you found (the root cause or design, with file paths), why you split the work as you did, and what is open or risky. Keep it short. If your comment in step 3 already holds this, don't post another.
 
 Your last line in your reply to the run lead is `autopilot-result: done pr=none` when you posted a plan or asked for information, and `autopilot-result: failed pr=none` otherwise.
 

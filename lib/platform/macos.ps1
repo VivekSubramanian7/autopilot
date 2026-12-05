@@ -1,6 +1,6 @@
 #Requires -Version 7.4
 # Set from the spike (pre-flight F6, F7, F43, F46). Every boolean defaults to $false until it has run.
-$ApAgentShellSupported = $false   # M7
+$ApAgentShellSupported = $true    # spike: M7 (controller ruling: on by default; failIfUnavailable makes it fail closed)
 $ApUseSetupToken       = $false   # M1
 $ApDenyRulesHonoured   = $false   # M5
 $ApModelPinning        = $false   # M3

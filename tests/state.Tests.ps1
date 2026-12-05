@@ -8,6 +8,7 @@ Describe 'Read-ApState and Save-ApState' {
     $s.logIssues | Should -BeOfType [hashtable]
     $s.logIssues.Count | Should -Be 0
     @($s.managedDenyRules).Count | Should -Be 0
+    @($s.managedAllowRules).Count | Should -Be 0
     @($s.managedAgentFiles).Count | Should -Be 0
     $s.lastAudit.Count | Should -Be 0
     $s.schedule | Should -BeNullOrEmpty

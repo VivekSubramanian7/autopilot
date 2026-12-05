@@ -74,6 +74,7 @@ function Get-PromptContext($Config) {
     max_stories        = ([int]$Config['planning']['max_stories']).ToString($inv)
     cards_dir          = [string]$Config['knowledge']['cards_dir']
     registry           = [string]$Config['knowledge']['registry']
+    bodies_dir         = Get-ApBodiesDir -Config $Config
     safety             = $ApSafetyParagraph
   }
   foreach ($k in $Config['models'].Keys) { $values["model_$k"] = [string]$Config['models'][$k] }
