@@ -133,6 +133,18 @@ Describe 'Invoke-ApRun' {
     Run | Out-Null
     Should -Invoke Invoke-ApExternalStreaming -ModuleName Autopilot -Times 1 -Exactly -ParameterFilter { $Environment.AP_TEST -eq 'x' }
   }
+  It 'I4: claude gets only the allowlisted environment plus the auth env; GH_TOKEN, AWS keys and the ssh agent never reach it' {
+    Mock Get-ApClaudeAuthEnv -ModuleName Autopilot -MockWith { @{ CLAUDE_CODE_OAUTH_TOKEN = 'oauth-x' } }
+    $saved = @{}
+    foreach ($k in 'GH_TOKEN', 'AWS_SECRET_ACCESS_KEY', 'SSH_AUTH_SOCK', 'HOMEBREW_GITHUB_API_TOKEN') { $saved[$k] = [Environment]::GetEnvironmentVariable($k); [Environment]::SetEnvironmentVariable($k, "leak-$k") }
+    try { Run | Out-Null }
+    finally { foreach ($k in $saved.Keys) { [Environment]::SetEnvironmentVariable($k, $saved[$k]) } }
+    Should -Invoke Invoke-ApExternalStreaming -ModuleName Autopilot -Times 1 -Exactly -ParameterFilter {
+      $CleanEnvironment -and $Environment['CLAUDE_CODE_OAUTH_TOKEN'] -eq 'oauth-x' -and $Environment['PATH'] -and $Environment['HOME'] -and
+        -not @($Environment.Keys | Where-Object { $_ -in 'GH_TOKEN', 'AWS_SECRET_ACCESS_KEY', 'SSH_AUTH_SOCK', 'HOMEBREW_GITHUB_API_TOKEN' }).Count -and
+        -not @($Environment.Values | Where-Object { [string]$_ -like 'leak-*' }).Count
+    }
+  }
   It 'controller ruling 2: kills the process group led by the started pid when the run ends' {
     Run | Out-Null
     Should -Invoke Stop-ApProcessGroup -ModuleName Autopilot -Times 1 -Exactly -ParameterFilter { $Id -eq 4242 }

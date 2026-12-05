@@ -268,6 +268,18 @@ Describe 'autopilot doctor' {
     $script:text | Should -Match '(?m)^! Model pinning works for agents'
   }
 
+  It 'I4: the setup-token fallback gives a ! warning row (the token is visible to the agent''s shell), exit 0' {
+    $script:defaults.UseSetupToken = $true
+    $r = Row 'The Claude token*'
+    $r.Ok | Should -BeFalse
+    $r.Level | Should -Be 'warning'
+    $r.Hint | Should -Match "the Claude token is visible to the agent's shell; prefer the Keychain login"
+    Doctor | Should -Be 0
+  }
+  It 'I4: with the Keychain login the Claude token row is OK' {
+    $script:defaults.UseSetupToken = $false
+    (Row 'The Claude token*').Ok | Should -BeTrue
+  }
   It 'platform defaults that throw: one not-OK row, the spike rows show not OK, the rest still runs' {
     Mock Get-ApPlatformDefaults -ModuleName Autopilot -MockWith { throw 'defaults broke' }
     $rows = Rows

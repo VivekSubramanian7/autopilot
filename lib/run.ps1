@@ -9,6 +9,26 @@ $ApClaudeHeadlessArgs = [string[]]@('--permission-mode', 'dontAsk')   # spike: M
 
 $script:ApRunFailureLimit = 3
 
+# The only inherited variables a headless Claude gets (an allowlist): enough to find its tools, its home and the Keychain
+# login, and the locale. Never a token (GH_TOKEN, HOMEBREW_GITHUB_API_TOKEN, NPM_TOKEN, cloud keys) and never the ssh agent.
+$script:ApClaudeEnvAllow = '^(HOME|USER|LOGNAME|SHELL|TERM|LANG|LC_[A-Z_]+|TMPDIR|PATH)$'
+
+# The environment of every headless claude (`autopilot run` and `autopilot map`, I4): Get-ApHostEnv without the ssh agent,
+# the allowlisted names, then the auth env. Passed with -CleanEnvironment, so nothing else is inherited.
+function Get-ApClaudeEnv {
+  [CmdletBinding()]
+  [OutputType([hashtable])]
+  param([hashtable]$AuthEnv = @{})
+  $e = Get-ApHostEnv
+  $e.Remove('SSH_AUTH_SOCK')
+  $vars = [Environment]::GetEnvironmentVariables()
+  foreach ($k in $vars.Keys) {
+    if ([string]$k -cmatch $script:ApClaudeEnvAllow -and $vars[$k]) { $e[[string]$k] = [string]$vars[$k] }
+  }
+  foreach ($k in $AuthEnv.Keys) { $e[[string]$k] = [string]$AuthEnv[$k] }
+  $e
+}
+
 # One line per invocation in Logs/runs.log: the time, then what happened, then the run log when there is one. Redacted.
 function Add-ApRunsLogLine([DateTimeOffset]$At, [string]$Outcome, [string]$Log) {
   $logs = (Get-ApPaths).Logs
@@ -100,7 +120,7 @@ function Invoke-ApRun {
   $started = @{ Id = 0; Reaped = $false }
   try {
     $result = Invoke-ApExternalStreaming -Name $command[0] -Arguments @($command | Select-Object -Skip 1) -WorkingDirectory $leadDir `
-      -Environment $authEnv -Timeout $timeout -LogPath $log -OnStarted { param($ProcessId) $started.Id = $ProcessId }.GetNewClosure() `
+      -Environment (Get-ApClaudeEnv $authEnv) -CleanEnvironment -Timeout $timeout -LogPath $log -OnStarted { param($ProcessId) $started.Id = $ProcessId }.GetNewClosure() `
       -OnExited { if ($started.Id -gt 1) { Stop-ApProcessGroup -Id $started.Id; $started.Reaped = $true } }
     $code = [int]$result.ExitCode
     $timedOut = [bool]$result.TimedOut

@@ -6,10 +6,6 @@
 # hook or repo-controlled setting runs. Claude gets no GitHub credential.
 # Exit 0 mapped (or already mapped), 1 usage, config or a failed check, 2 git or gh failure.
 
-# The only inherited variables Claude gets (an allowlist): enough to find its tools, its home and the Keychain login, and
-# the locale. Never a token (GH_TOKEN, HOMEBREW_GITHUB_API_TOKEN, NPM_TOKEN, cloud keys) and never the ssh agent.
-$script:MapClaudeEnvAllow = '^(HOME|USER|LOGNAME|SHELL|TERM|LANG|LC_[A-Z_]+|TMPDIR|PATH)$'
-
 # The empty tree: with GIT_ATTR_SOURCE pointing at it, host git reads no .gitattributes the mapper wrote (git 2.40+), so no
 # filter, diff or merge driver the attributes name can run.
 $script:MapEmptyTree = '4b825dc642cb6eb9a060e54bf8d69288fbee4904'
@@ -20,19 +16,6 @@ $script:MapPrBody = @'
 
 This is a draft for you to correct. Edit anything here before you merge, and edit these files freely afterwards: the owner's edits always win. Agents add to the cards' lessons but never undo your changes.
 '@
-
-# The environment of the mapper's claude: Get-ApHostEnv without the ssh agent, the allowlisted names, then the auth env.
-# Passed with -CleanEnvironment, so nothing else is inherited.
-function Get-MapClaudeEnv([hashtable]$AuthEnv) {
-  $e = Get-ApHostEnv
-  $e.Remove('SSH_AUTH_SOCK')
-  $vars = [Environment]::GetEnvironmentVariables()
-  foreach ($k in $vars.Keys) {
-    if ([string]$k -cmatch $script:MapClaudeEnvAllow -and $vars[$k]) { $e[[string]$k] = [string]$vars[$k] }
-  }
-  foreach ($k in $AuthEnv.Keys) { $e[[string]$k] = [string]$AuthEnv[$k] }
-  $e
-}
 
 # Host git for the map flow: the hardened clean environment, plus no attributes from the worktree (GIT_ATTR_SOURCE) and no
 # global attributes file. Returns the result; Invoke-MapGit throws on a non-zero exit.
@@ -199,7 +182,7 @@ function Invoke-ApMap {
     $started = @{ Id = 0; Reaped = $false }
     try {
       $result = Invoke-ApExternalStreaming -Name $command[0] -Arguments @($command | Select-Object -Skip 1) -WorkingDirectory $pick.Path `
-        -Environment (Get-MapClaudeEnv $authEnv) -CleanEnvironment -Timeout $timeout -LogPath $log `
+        -Environment (Get-ApClaudeEnv $authEnv) -CleanEnvironment -Timeout $timeout -LogPath $log `
         -OnStarted { param($ProcessId) $started.Id = $ProcessId }.GetNewClosure() `
         -OnExited { if ($started.Id -gt 1) { Stop-ApProcessGroup -Id $started.Id; $started.Reaped = $true } }
     } finally {

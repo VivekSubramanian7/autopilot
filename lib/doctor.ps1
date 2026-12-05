@@ -184,6 +184,8 @@ function Get-ApDoctorReport {
   $defaults = $ctx.Defaults
   & $add (New-ApDoctorRow 'Deny rules are honoured by headless Claude' ([bool]$defaults.DenyRulesHonoured) 'Enforcement is prompt-only on this computer.' -Level warning)
   & $add (New-ApDoctorRow 'Model pinning works for agents' ([bool]$defaults.ModelPinning) "All agents run on the run lead's model." -Level warning)
+  # I4: under the setup-token fallback, CLAUDE_CODE_OAUTH_TOKEN is in Claude's environment, so its shell children may see it.   # spike: M1
+  & $add (New-ApDoctorRow 'The Claude token is kept out of the agent''s shell' (-not $defaults.UseSetupToken) "The setup-token fallback is in use: the Claude token is visible to the agent's shell; prefer the Keychain login." -Level warning)
 
   # ---- Docker and the toolkit ----
   & $add (Invoke-ApDoctorProbe 'The Docker host runs' {
