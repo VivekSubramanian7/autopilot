@@ -61,10 +61,10 @@ The queue lists `merge` only after checking the repo's merge rules. Merge with `
 
 ### implement_story
 
-Your worktree is already on the story branch `agent/issue-<n>-<story-id>`, cut from the default branch.
+Your worktree is already on the story branch `agent/issue-<n>-<story-id>`: at its pushed state if an earlier attempt pushed it, otherwise cut from the default branch. `autopilot worktree prepare` always starts from what is on origin; commits that were never pushed are gone.
 
 1. Start from the `## Story` section: its root cause, touch set, approach, test and done-when. Check them against the code. Don't re-investigate what it already states.
-2. If `## Earlier agent notes` show a failed attempt, run `git -C <worktree> log` to see its commits. Keep what is right and undo what is wrong with new commits.
+2. If `## Earlier agent notes` show a failed attempt, read them: they describe what it tried and where it got stuck. Its unpushed commits are gone, so build from the branch as it is now (`git -C <worktree> log` shows what was pushed), keep what is right, undo what is wrong with new commits, and don't repeat what failed.
 3. Stay inside `touch`. If you must change a file outside it, do so and say which and why in your note; `autopilot scope` decides what happens.
 4. Write the story's test first and see it fail in the sandbox. Then implement until it passes, and run the full `test`.
 5. Update the cards of the story's features in the same pull request: key files, rules the code must keep, and a "Lessons" line for any gotcha you found. Cards are listed under `## Knowledge`, in `docs/features`.
@@ -76,7 +76,7 @@ Your worktree is already on the story branch `agent/issue-<n>-<story-id>`, cut f
    ```
 
    Never use a closing keyword (such as "Closes", "Fixes" or "Resolves") with the issue number: `autopilot sweep` closes the issue when its last story merges.
-7. If you can't finish: commit what you have so the worktree is clean, but don't push and don't open a pull request. Your note says `result=failed`, what you tried and where it got stuck.
+7. If you can't finish: commit what you have so the worktree is clean, but don't push and don't open a pull request. Those commits are discarded before the next attempt, so your note (`result=failed`) must describe the attempt well enough to redo it: what you tried, what you learned, and where it got stuck.
 
 ### fix_review_comments
 

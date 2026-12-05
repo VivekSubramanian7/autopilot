@@ -62,6 +62,21 @@ function Get-PushBranch($Q, $Full, $Config, [string]$RunId, [string[]]$Hard) {
   throw (New-PushRefusal 'This item has nothing to push (plan items never push).')
 }
 
+# The base sha `autopilot worktree prepare` recorded for this item (Write-WtPrepared). Missing or malformed: refused. For a
+# branch item the recorded branch must be the one being pushed.
+function Get-PushPreparedBase([string]$RunId, [int]$Index, [string]$Branch) {
+  $file = Get-WtPreparedFile $RunId $Index
+  $f = Get-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue
+  if (-not $f -or $f.PSIsContainer -or $f.LinkTarget -or $f.Length -gt 4096) {
+    throw (New-PushRefusal "Item $RunId/$Index was not prepared by autopilot worktree prepare in this run; refusing to push.")
+  }
+  $rec = try { Get-Content -LiteralPath $file -Raw | ConvertFrom-Json -AsHashtable } catch { $null }
+  $base = if ($rec -is [System.Collections.IDictionary]) { [string]$rec['base'] } else { '' }
+  if ($base -cnotmatch '^[0-9a-f]{40,64}$') { throw (New-PushRefusal "The prepare record of item $RunId/$Index has no valid base commit; refusing to push.") }
+  if ($Branch -and [string]$rec['branch'] -cne $Branch) { throw (New-PushRefusal "Item $RunId/$Index was prepared for '$([string]$rec['branch'])', not '$Branch'; refusing to push.") }
+  $base
+}
+
 function Invoke-ApPushCommand {
   [CmdletBinding()]
   [OutputType([int])]
@@ -106,6 +121,14 @@ function Invoke-ApPushCommand {
 
     $head = Invoke-PushGit $hard @('rev-parse', '--verify', '-q', 'HEAD^{commit}')
     if ($head.ExitCode -ne 0 -or -not ([string]$head.StdOut).Trim()) { throw (New-PushRefusal 'HEAD has no commit to push.') }
+
+    # HEAD must build on the commit `autopilot worktree prepare` left this item at (recorded in the run folder, which the
+    # sandbox cannot write). An agent can move branch refs in the shared clone; a branch moved to an unrelated commit, or
+    # rewritten below that base, is refused.
+    $base = Get-PushPreparedBase $runId $index $(if ($full.Kind -in 'story', 'pr') { $branch } else { '' })
+    $anc0 = Invoke-PushGit $hard @('merge-base', '--is-ancestor', $base, 'HEAD')
+    if ($anc0.ExitCode -eq 1) { throw (New-PushRefusal "HEAD does not contain $base, the commit autopilot worktree prepare started this item from; refusing to push.") }
+    if ($anc0.ExitCode -ne 0) { throw (New-ApError -Id 'ApExternalError' -Message (Protect-ApText "git merge-base exited $($anc0.ExitCode): $(([string]$anc0.StdErr).Trim())")) }
 
     # Never force: an existing remote branch must be an ancestor of HEAD.
     $remote = Invoke-PushGitChecked $hard @('ls-remote', '--heads', 'origin', "refs/heads/$branch")

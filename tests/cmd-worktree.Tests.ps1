@@ -53,7 +53,13 @@ Describe 'Invoke-ApWorktreePrepareCommand (mocked git)' {
     Set-Content (Get-ApPaths).Config "version: 1`nworkspace: $script:ws`nschedule:`n  timezone: UTC`nrepos:`n  - name: o/r`n"
     # Default: every git call succeeds with no output, except rev-parse --verify, which says "no such ref".
     Mock Invoke-ApExternal { [pscustomobject]@{ ExitCode = 0; StdOut = ''; StdErr = '' } } -ModuleName Autopilot
-    Mock Invoke-ApExternal { [pscustomobject]@{ ExitCode = 1; StdOut = ''; StdErr = '' } } -ModuleName Autopilot -ParameterFilter { $Arguments -contains 'rev-parse' }
+    # rev-parse resolves only the refs in $global:ApWtTestShas (origin/main by default); anything else is "no such ref".
+    $global:ApWtTestShas = @{ 'refs/remotes/origin/main' = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' }
+    Mock Invoke-ApExternal -ModuleName Autopilot -ParameterFilter { $Arguments -contains 'rev-parse' } -MockWith {
+      $ref = ([string]$Arguments[-1]) -replace '\^\{commit\}$', ''
+      if ($global:ApWtTestShas.Contains($ref)) { [pscustomobject]@{ ExitCode = 0; StdOut = "$($global:ApWtTestShas[$ref])`n"; StdErr = '' } }
+      else { [pscustomobject]@{ ExitCode = 1; StdOut = ''; StdErr = '' } }
+    }
     # HEAD of a reused worktree, as `symbolic-ref -q HEAD` reports it: a full ref, or '' for detached (exit 1).
     $global:ApWtTestHead = 'refs/heads/agent/issue-12-s1'
     Mock Invoke-ApExternal -ModuleName Autopilot -ParameterFilter { $Arguments -contains 'symbolic-ref' } -MockWith {
@@ -63,18 +69,22 @@ Describe 'Invoke-ApWorktreePrepareCommand (mocked git)' {
   }
   AfterAll {
     Remove-Item Env:AUTOPILOT_HOME -ErrorAction SilentlyContinue
-    Remove-Variable -Name ApWtTestHead -Scope Global -ErrorAction SilentlyContinue
+    Remove-Variable -Name ApWtTestHead, ApWtTestShas -Scope Global -ErrorAction SilentlyContinue
   }
 
-  It 'fetches, then adds a new story worktree on a new branch cut from origin/default, and prints the path' {
+  It 'fetches, then adds a new story worktree on its branch forced to the host-resolved origin/default commit, records it, and prints the path' {
     Write-Queue (Q @{})
     $r = Prepare
     $r.Code | Should -Be 0
     $r.Out | Should -Be @((Join-Path $script:ws 'o__r/.wt/agent-issue-12-s1'))
     Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 1 -Exactly -ParameterFilter { $Name -eq 'git' -and ($Arguments -join ' ') -like '--git-dir=*/o__r/.git fetch --prune' }
     Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 1 -Exactly -ParameterFilter {
-      ($Arguments -join ' ') -like '--git-dir=*/o__r/.git worktree add -b agent/issue-12-s1 */o__r/.wt/agent-issue-12-s1 origin/main'
+      ($Arguments -join ' ') -like '--git-dir=*/o__r/.git worktree add -B agent/issue-12-s1 */o__r/.wt/agent-issue-12-s1 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' -and $Environment['GIT_ATTR_SOURCE'] -eq 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
     }
+    Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 1 -Exactly -ParameterFilter { ($Arguments -join ' ') -like '*rev-parse --verify --quiet refs/remotes/origin/main^{commit}' }
+    $rec = Get-Content (Join-Path (Get-ApPaths).Runs 'r1/prepared-1.json') -Raw | ConvertFrom-Json
+    $rec.branch | Should -Be 'agent/issue-12-s1'
+    $rec.base | Should -Be 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
   }
   It 'Task 12 ruling 3 item 8: fetches with hardened host git (clean environment, fixed protocols, no hooks)' {
     $env:GIT_SSH_COMMAND = 'touch /tmp/pwned'
@@ -91,17 +101,26 @@ Describe 'Invoke-ApWorktreePrepareCommand (mocked git)' {
         $cfg['core.fsmonitor'] -eq 'false' -and $cfg['submodule.recurse'] -eq 'false'
     }
   }
-  It 'adds a PR from the same repo on its head branch in pr-N' {
+  It 'adds a PR from the same repo in pr-N on its head branch, forced to the origin commit' {
+    $global:ApWtTestShas['refs/remotes/origin/feature/x'] = 'cccccccccccccccccccccccccccccccccccccccc'
     Mock-WtAdd $script:ws 'pr-7'
-    Write-Queue (Q @{ kind = 'pr'; number = 7; storyId = $null; branch = 'feature/x' })
+    Write-Queue (Q @{ kind = 'pr'; number = 7; storyId = $null; storyIssue = $null; branch = 'feature/x' })
     (Prepare).Code | Should -Be 0
-    Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 1 -Exactly -ParameterFilter { ($Arguments -join ' ') -like '--git-dir=*/o__r/.git worktree add */o__r/.wt/pr-7 feature/x' }
+    Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 1 -Exactly -ParameterFilter { ($Arguments -join ' ') -like '--git-dir=*/o__r/.git worktree add -B feature/x */o__r/.wt/pr-7 cccccccccccccccccccccccccccccccccccccccc' }
+  }
+  It 'exits 2 for a same-repo PR whose branch is not on origin (never cut from the default branch)' {
+    Write-Queue (Q @{ kind = 'pr'; number = 7; storyId = $null; storyIssue = $null; branch = 'feature/x' })
+    $r = Prepare
+    $r.Code | Should -Be 2
+    ($r.Err -join ' ') | Should -Match 'origin/feature/x does not exist'
+    Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 0 -ParameterFilter { $Arguments -contains 'add' }
   }
   It 'adds a story PR on its story branch folder' {
+    $global:ApWtTestShas['refs/remotes/origin/agent/issue-12-s1'] = 'cccccccccccccccccccccccccccccccccccccccc'
     Mock-WtAdd $script:ws 'agent-issue-12-s1'
     Write-Queue (Q @{ kind = 'pr'; number = 40 })
     (Prepare).Code | Should -Be 0
-    Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 1 -Exactly -ParameterFilter { ($Arguments -join ' ') -like '--git-dir=*/o__r/.git worktree add */o__r/.wt/agent-issue-12-s1 agent/issue-12-s1' }
+    Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 1 -Exactly -ParameterFilter { ($Arguments -join ' ') -like '--git-dir=*/o__r/.git worktree add -B agent/issue-12-s1 */o__r/.wt/agent-issue-12-s1 cccccccccccccccccccccccccccccccccccccccc' }
   }
   It 'fetches pull/N/head and adds a fork PR detached at FETCH_HEAD in fork-pr-N, never touching origin/HEADREF' {
     Write-Queue (Q @{ kind = 'pr'; number = 8; storyId = $null; branch = 'main'; crossRepository = $true })
@@ -110,18 +129,21 @@ Describe 'Invoke-ApWorktreePrepareCommand (mocked git)' {
     Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 1 -Exactly -ParameterFilter { ($Arguments -join ' ') -like '--git-dir=*/o__r/.git worktree add --detach */o__r/.wt/fork-pr-8 FETCH_HEAD' }
     Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 0 -ParameterFilter { ($Arguments -join ' ') -like '*origin/main*' -and $Arguments -notcontains 'rev-parse' }
   }
-  It 'adds a plan item detached from origin/default in its _detached folder' {
+  It 'adds a plan item detached at the origin/default commit in its _detached folder, and records that base' {
     Write-Queue (Q @{ kind = 'issue'; storyId = $null; branch = '_detached-r1-1' })
     (Prepare).Code | Should -Be 0
-    Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 1 -Exactly -ParameterFilter { ($Arguments -join ' ') -like '--git-dir=*/o__r/.git worktree add --detach */o__r/.wt/_detached-r1-1 origin/main' }
+    Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 1 -Exactly -ParameterFilter { ($Arguments -join ' ') -like '--git-dir=*/o__r/.git worktree add --detach */o__r/.wt/_detached-r1-1 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' }
+    $rec = Get-Content (Join-Path (Get-ApPaths).Runs 'r1/prepared-1.json') -Raw | ConvertFrom-Json
+    $rec.branch | Should -Be ''
+    $rec.base | Should -Be 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
   }
-  It 'reuses a clean story worktree and resets it to origin/BRANCH when that exists' {
+  It 'reuses a clean story worktree and resets it to the origin/BRANCH commit when that exists' {
     New-ExistingWt $script:ws 'agent-issue-12-s1'
-    Mock Invoke-ApExternal { [pscustomobject]@{ ExitCode = 0; StdOut = ''; StdErr = '' } } -ModuleName Autopilot -ParameterFilter { $Arguments -contains 'rev-parse' }
+    $global:ApWtTestShas['refs/remotes/origin/agent/issue-12-s1'] = 'cccccccccccccccccccccccccccccccccccccccc'
     Write-Queue (Q @{})
     (Prepare).Code | Should -Be 0
-    Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 1 -Exactly -ParameterFilter { ($Arguments -join ' ') -like '--git-dir=*/.git/worktrees/agent-issue-12-s1 --work-tree=*/.wt/agent-issue-12-s1 -c core.fsmonitor=false -c core.hooksPath=/dev/null -c submodule.recurse=false -c diff.ignoreSubmodules=all reset --hard origin/agent/issue-12-s1' }
-    Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 0 -ParameterFilter { $Arguments -contains 'add' }
+    Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 1 -Exactly -ParameterFilter { ($Arguments -join ' ') -like '--git-dir=*/.git/worktrees/agent-issue-12-s1 --work-tree=*/.wt/agent-issue-12-s1 -c core.fsmonitor=false -c core.hooksPath=/dev/null -c submodule.recurse=false -c diff.ignoreSubmodules=all reset --hard cccccccccccccccccccccccccccccccccccccccc' }
+    Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 0 -ParameterFilter { $Arguments -contains 'add' -or $Arguments -contains 'merge-base' }
   }
   It 'fails with exit 5 and never resets a dirty existing worktree' {
     New-ExistingWt $script:ws 'agent-issue-12-s1'
@@ -133,13 +155,13 @@ Describe 'Invoke-ApWorktreePrepareCommand (mocked git)' {
     ($r.Err -join ' ') | Should -Match 'uncommitted'
     Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 0 -ParameterFilter { $Arguments -contains 'reset' }
   }
-  It 'keeps a clean reused story worktree as it is when origin/BRANCH does not exist (never pushed)' {
+  It 'resets a clean reused story worktree to the origin/default commit when origin/BRANCH does not exist (unpushed commits are dropped)' {
     New-ExistingWt $script:ws 'agent-issue-12-s1'
     Write-Queue (Q @{})
     $r = Prepare
     $r.Code | Should -Be 0
     $r.Out | Should -Be @((Join-Path $script:ws 'o__r/.wt/agent-issue-12-s1'))
-    Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 0 -ParameterFilter { $Arguments -contains 'reset' }
+    Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 1 -Exactly -ParameterFilter { $Arguments -contains 'reset' -and $Arguments[-1] -eq 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' }
   }
   It 'reuses a clean fork worktree by fetching the pull head and resetting to its commit, not to origin/HEADREF' {
     New-ExistingWt $script:ws 'fork-pr-8'
@@ -207,12 +229,11 @@ Describe 'Invoke-ApWorktreePrepareCommand (mocked git)' {
   }
   It 'puts the submodule and hardening flags on every git call inside a worktree, and --ignore-submodules=all on status' {
     New-ExistingWt $script:ws 'agent-issue-12-s1'
-    Mock Invoke-ApExternal { [pscustomobject]@{ ExitCode = 0; StdOut = ''; StdErr = '' } } -ModuleName Autopilot -ParameterFilter { $Arguments -contains 'rev-parse' }
     Write-Queue (Q @{})
     (Prepare).Code | Should -Be 0
     $flags = '-c core.fsmonitor=false -c core.hooksPath=/dev/null -c submodule.recurse=false -c diff.ignoreSubmodules=all'
-    # the HEAD symbolic-ref (ownership), the HEAD rev-parse that picks status's attribute source, the status and the merge-base calls
-    Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 5 -Exactly -ParameterFilter { $Arguments[0] -like '--git-dir=*' -and $Arguments[1] -like '--work-tree=*' -and ($Arguments -join ' ') -like "* $flags *" }
+    # the HEAD symbolic-ref (ownership), the HEAD rev-parse that picks status's attribute source, the status and the reset
+    Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 4 -Exactly -ParameterFilter { $Arguments[0] -like '--git-dir=*' -and $Arguments[1] -like '--work-tree=*' -and ($Arguments -join ' ') -like "* $flags *" }
     Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 1 -Exactly -ParameterFilter { $Arguments -contains 'status' -and $Arguments -contains '--ignore-submodules=all' }
     Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 0 -ParameterFilter { $Arguments[0] -eq '-C' -and $Arguments[1] -like '*/.wt/*' }
   }
@@ -230,43 +251,27 @@ Describe 'Invoke-ApWorktreePrepareCommand (mocked git)' {
   Context 'a reused story branch that also exists on origin' {
     BeforeEach {
       New-ExistingWt $script:ws 'agent-issue-12-s1'
-      Mock Invoke-ApExternal { [pscustomobject]@{ ExitCode = 0; StdOut = ''; StdErr = '' } } -ModuleName Autopilot -ParameterFilter { $Arguments -contains 'rev-parse' }
+      $global:ApWtTestShas['refs/remotes/origin/agent/issue-12-s1'] = 'cccccccccccccccccccccccccccccccccccccccc'
       Write-Queue (Q @{})
     }
-    It 'fast-forwards when the worktree is behind origin' {
-      (Prepare).Code | Should -Be 0   # merge-base HEAD origin/b succeeds by default
-      Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 1 -Exactly -ParameterFilter { $Arguments -contains 'reset' -and $Arguments[-1] -eq 'origin/agent/issue-12-s1' }
-    }
-    It 'keeps unpushed local commits when ahead of origin' {
-      Mock Invoke-ApExternal { [pscustomobject]@{ ExitCode = 1; StdOut = ''; StdErr = '' } } -ModuleName Autopilot -ParameterFilter { ($Arguments -join ' ') -like '*merge-base --is-ancestor HEAD origin/*' }
+    It 'resets to the origin commit whether local is behind, equal, ahead or diverged, and never asks git which' {
       (Prepare).Code | Should -Be 0
-      Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 0 -ParameterFilter { $Arguments -contains 'reset' }
+      Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 1 -Exactly -ParameterFilter { $Arguments -contains 'reset' -and $Arguments[-1] -eq 'cccccccccccccccccccccccccccccccccccccccc' -and $Environment['GIT_ATTR_SOURCE'] -eq 'cccccccccccccccccccccccccccccccccccccccc' }
+      Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 0 -ParameterFilter { $Arguments -contains 'merge-base' }
     }
-    It 'exits 5 when local and origin have diverged' {
-      Mock Invoke-ApExternal { [pscustomobject]@{ ExitCode = 1; StdOut = ''; StdErr = '' } } -ModuleName Autopilot -ParameterFilter { $Arguments -contains 'merge-base' }
-      $r = Prepare
-      $r.Code | Should -Be 5
-      ($r.Err -join ' ') | Should -Match 'diverged'
-      Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 0 -ParameterFilter { $Arguments -contains 'reset' }
+    It 'resolves origin by its full ref name, so a planted refs/tags/origin/... or refs/heads/origin/... cannot shadow it' {
+      (Prepare).Code | Should -Be 0
+      Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 1 -Exactly -ParameterFilter { ($Arguments -join ' ') -like '*rev-parse --verify --quiet refs/remotes/origin/agent/issue-12-s1^{commit}' }
+      Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 0 -ParameterFilter { ($Arguments -join ' ') -like '* origin/agent/issue-12-s1*' }
     }
   }
-  It 'fast-forwards a stale existing local branch right after a fresh worktree add, and keeps one that is ahead' {
-    Mock Invoke-ApExternal { [pscustomobject]@{ ExitCode = 0; StdOut = ''; StdErr = '' } } -ModuleName Autopilot -ParameterFilter { $Arguments -contains 'rev-parse' }
+  It 'forces a pre-existing local story branch to the base on a fresh worktree add (-B), never checking out its commits' {
     Mock-WtAdd $script:ws 'agent-issue-12-s1'
+    $global:ApWtTestShas['refs/heads/agent/issue-12-s1'] = 'd' * 40   # a local branch an agent pre-created
     Write-Queue (Q @{})
     (Prepare).Code | Should -Be 0
-    Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 1 -Exactly -ParameterFilter { ($Arguments -join ' ') -like '--git-dir=*/o__r/.git worktree add */o__r/.wt/agent-issue-12-s1 agent/issue-12-s1' }
-    Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 1 -Exactly -ParameterFilter { ($Arguments -join ' ') -like '--git-dir=*/.git/worktrees/agent-issue-12-s1 --work-tree=*/.wt/agent-issue-12-s1 * reset --hard origin/agent/issue-12-s1' }
-    Mock Invoke-ApExternal { [pscustomobject]@{ ExitCode = 1; StdOut = ''; StdErr = '' } } -ModuleName Autopilot -ParameterFilter { ($Arguments -join ' ') -like '*merge-base --is-ancestor HEAD origin/*' }
-    (Prepare).Code | Should -Be 0
-    Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 1 -Exactly -ParameterFilter { $Arguments -contains 'reset' }
-  }
-  It 'checks out an existing local story branch instead of recreating it' {
-    Mock Invoke-ApExternal { [pscustomobject]@{ ExitCode = 0; StdOut = ''; StdErr = '' } } -ModuleName Autopilot -ParameterFilter { ($Arguments -join ' ') -like '*rev-parse*refs/heads/agent/issue-12-s1' }
-    Mock-WtAdd $script:ws 'agent-issue-12-s1'
-    Write-Queue (Q @{})
-    (Prepare).Code | Should -Be 0
-    Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 1 -Exactly -ParameterFilter { ($Arguments -join ' ') -like '--git-dir=*/o__r/.git worktree add */o__r/.wt/agent-issue-12-s1 agent/issue-12-s1' }
+    Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 1 -Exactly -ParameterFilter { ($Arguments -join ' ') -like '--git-dir=*/o__r/.git worktree add -B agent/issue-12-s1 */o__r/.wt/agent-issue-12-s1 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' }
+    Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 0 -ParameterFilter { ($Arguments -join ' ') -like '*worktree add*agent/issue-12-s1' -or ($Arguments -join ' ') -like '*dddd*' }
   }
   It 'exits 2 with the redacted git error when git fails' {
     Mock Invoke-ApExternal { [pscustomobject]@{ ExitCode = 128; StdOut = ''; StdErr = 'fatal: Bearer abcdefghijklmnopqrstuvwxyz0123' } } -ModuleName Autopilot -ParameterFilter { $Arguments -contains 'fetch' }
@@ -364,14 +369,70 @@ Describe 'autopilot worktree prepare (real git)' {
     $plan.Code | Should -Be 0
     (Get-Content (Join-Path $plan.Out[0] 'a.txt') -Raw).Trim() | Should -Be 'one'
 
-    # Reusing the never-pushed story worktree keeps its commit; a dirty one is refused.
+    # Reusing the never-pushed story worktree drops its unpushed commit (back to origin/main); a dirty one is refused.
     Set-Content (Join-Path $story.Out[0] 'b.txt') 'local'
     Invoke-TestGit $story.Out[0] @('add', '.') | Out-Null
     Invoke-TestGit $story.Out[0] @('commit', '-m', 'local work') | Out-Null
     (Prepare 'r1/1').Code | Should -Be 0
-    (Test-Path (Join-Path $story.Out[0] 'b.txt')) | Should -BeTrue
-    Set-Content (Join-Path $story.Out[0] 'b.txt') 'dirty'
+    (Test-Path (Join-Path $story.Out[0] 'b.txt')) | Should -BeFalse
+    Set-Content (Join-Path $story.Out[0] 'a.txt') 'dirty'
     (Prepare 'r1/1').Code | Should -Be 5
+    (Get-Content (Join-Path $story.Out[0] 'a.txt') -Raw).Trim() | Should -Be 'dirty'
+  }
+  Context 'B: branch refs the sandbox can write are never trusted' {
+    BeforeEach {
+      $script:clone = Join-Path $script:ws 'o__r'
+      $script:seedDir = Join-Path $script:ws 'seed'
+      $script:originDir = Join-Path $script:ws 'origin.git'
+      $script:mainSha = (Invoke-TestGit $script:originDir @('rev-parse', 'refs/heads/main')) | Select-Object -Last 1
+      function script:Sha([string]$Dir, [string]$Ref = 'HEAD') { (Invoke-TestGit $Dir @('rev-parse', $Ref)) | Select-Object -Last 1 }
+      # A commit only an agent made, written into the clone's shared object store (as any sandboxed agent can).
+      function script:New-ForeignCommit([string]$Parent) {
+        $tree = Sha $script:clone "$Parent^{tree}"
+        (Invoke-TestGit $script:clone @('commit-tree', $tree, '-p', $Parent, '-m', 'foreign')) | Select-Object -Last 1
+      }
+    }
+    It 'resets a story worktree whose local branch an agent moved ahead of origin to a foreign commit, back to origin' {
+      Invoke-TestGit $script:seedDir @('push', '-q', $script:originDir, "$($script:mainSha):refs/heads/agent/issue-12-s1") | Out-Null
+      Write-Queue @(Q @{ index = 1 })
+      $p = Prepare 'r1/1'
+      $p.Code | Should -Be 0
+      $wt = $p.Out[0]
+      $originSha = Sha $script:clone 'refs/remotes/origin/agent/issue-12-s1'
+      Invoke-TestGit $wt @('commit', '-q', '--allow-empty', '-m', 'foreign, by another agent') | Out-Null
+      (Sha $wt) | Should -Not -Be $originSha
+      (Prepare 'r1/1').Code | Should -Be 0
+      (Sha $wt) | Should -Be $originSha
+      (Sha $script:clone 'refs/heads/agent/issue-12-s1') | Should -Be $originSha
+    }
+    It 'fast-forwards a story worktree that is behind origin (the normal case)' {
+      Invoke-TestGit $script:seedDir @('push', '-q', $script:originDir, "$($script:mainSha):refs/heads/agent/issue-12-s1") | Out-Null
+      Write-Queue @(Q @{ index = 1 })
+      $wt = (Prepare 'r1/1').Out[0]
+      Invoke-TestGit $script:seedDir @('commit', '-q', '--allow-empty', '-m', 'pushed later') | Out-Null
+      Invoke-TestGit $script:seedDir @('push', '-q', '-f', $script:originDir, 'HEAD:refs/heads/agent/issue-12-s1') | Out-Null
+      $newSha = Sha $script:seedDir
+      (Prepare 'r1/1').Code | Should -Be 0
+      (Sha $wt) | Should -Be $newSha
+    }
+    It 'cuts a new story from origin/default even when an agent pre-created the local branch at a foreign commit' {
+      $foreign = New-ForeignCommit $script:mainSha
+      Invoke-TestGit $script:clone @('update-ref', 'refs/heads/agent/issue-12-s1', $foreign) | Out-Null
+      Write-Queue @(Q @{ index = 1 })
+      $p = Prepare 'r1/1'
+      $p.Code | Should -Be 0
+      (Sha $p.Out[0]) | Should -Be $script:mainSha
+      (Sha $script:clone 'refs/heads/agent/issue-12-s1') | Should -Be $script:mainSha
+    }
+    It 'ignores a planted refs/tags/origin/<branch> that would shadow origin/<branch> in a short name' {
+      $foreign = New-ForeignCommit $script:mainSha
+      Invoke-TestGit $script:clone @('update-ref', 'refs/tags/origin/agent/issue-12-s1', $foreign) | Out-Null
+      Invoke-TestGit $script:clone @('update-ref', 'refs/tags/origin/main', $foreign) | Out-Null
+      Write-Queue @(Q @{ index = 1 })
+      $p = Prepare 'r1/1'
+      $p.Code | Should -Be 0
+      (Sha $p.Out[0]) | Should -Be $script:mainSha
+    }
   }
   It 'refuses (exit 5) to reuse a story folder whose admin HEAD is another branch, or detached, and moves nothing' {
     Write-Queue @(Q @{ index = 1 })

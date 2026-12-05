@@ -2,6 +2,7 @@
 # `autopilot worktree prepare --item <run-id>/<index>`: one checkout per work item, then print its path.
 # Exit 0 ok, 1 usage or unknown item, 2 git failure, 5 an existing worktree has uncommitted changes, is not the clone's, or
 # belongs to another item (its HEAD is not what this item needs) (the run lead marks the item agent:failed).
+# A branch item's worktree is always set to the commit the host resolves from origin (Get-WtBranchBase), never to local state.
 
 # Host git here runs outside the agent's sandbox (Task 12 ruling 3, item 8): a clean environment (no GIT_* from the caller) and
 # the fixed settings of Get-ApGitHardEnv, so the argument lists stay as they are. It runs in the safe folder (exec.ps1).
@@ -29,19 +30,34 @@ function Test-WtRef([string]$Clone, [string]$Ref) {
   (Invoke-WtHostGit ((Get-ApCloneGit $Clone) + @('rev-parse', '--verify', '--quiet', $Ref))).ExitCode -eq 0
 }
 
-# Brings a worktree on a branch up to origin/<branch> without losing work. Returns 0, or 5 when local and origin have diverged.
-# No origin/<branch> (never pushed): keep as is. Behind: fast-forward. Ahead: keep.
-function Update-WtBranch([string]$Clone, [string]$Path, [string]$Branch, [string[]]$Hard) {
-  if (-not (Test-WtRef $Clone "origin/$Branch")) { return 0 }
-  $hard = $Hard
-  $behind = Invoke-WtHostGit ($hard + @('merge-base', '--is-ancestor', 'HEAD', "origin/$Branch")) -AttrSource $script:WtEmptyTree
-  if ($behind.ExitCode -eq 0) { [void](Invoke-WtGit ($hard + @('reset', '--hard', "origin/$Branch")) -AttrSource (Resolve-WtSha $Clone "origin/$Branch")); return 0 }
-  if ($behind.ExitCode -ne 1) { throw (New-ApError -Id 'ApExternalError' -Message (Protect-ApText "git merge-base exited $($behind.ExitCode): $($behind.StdErr.Trim())")) }
-  $ahead = Invoke-WtHostGit ($hard + @('merge-base', '--is-ancestor', "origin/$Branch", 'HEAD')) -AttrSource $script:WtEmptyTree
-  if ($ahead.ExitCode -eq 0) { return 0 }
-  if ($ahead.ExitCode -ne 1) { throw (New-ApError -Id 'ApExternalError' -Message (Protect-ApText "git merge-base exited $($ahead.ExitCode): $($ahead.StdErr.Trim())")) }
-  Write-Error "autopilot worktree: $Path has diverged from origin/$Branch; leaving it alone." -ErrorAction Continue
-  5
+# Branch items (a story, a same-repo PR): the host never trusts local branch state between items. Every agent can write the
+# clone's shared git data (refs/**, packed-refs, objects: enforcement.ps1), so any agent, say one prompt-injected while
+# reviewing a fork PR, could move or pre-create refs/heads/<branch> at a commit of its own, and `autopilot push` would then
+# publish it. So prepare sets the branch to a commit the host resolves itself right after its `fetch --prune` (which rewrites
+# refs/remotes/origin/*): origin/<branch> when it exists, else (a story never pushed) origin/<default>. Full ref names, so a
+# planted refs/tags/origin/... or refs/heads/origin/... cannot shadow them. Unpushed commits of an earlier attempt are
+# discarded; the worker prompt says so. -MustExist: a PR's branch must be on origin. Returns the sha.
+function Get-WtBranchBase([string]$Clone, [string]$Branch, [string]$Default, [switch]$MustExist) {
+  $sha = Resolve-WtSha $Clone "refs/remotes/origin/$Branch"
+  if ($sha) { return $sha }
+  if ($MustExist) { throw (New-ApError -Id 'ApWorktreeError' -Message "origin/$Branch does not exist after the fetch; a pull request's branch must be on origin.") }
+  $sha = Resolve-WtSha $Clone "refs/remotes/origin/$Default"
+  if (-not $sha) { throw (New-ApError -Id 'ApWorktreeError' -Message "Cannot resolve origin/$Default after the fetch.") }
+  $sha
+}
+
+function Get-WtDefaultBase([string]$Clone, [string]$Default) {
+  $sha = Resolve-WtSha $Clone "refs/remotes/origin/$Default"
+  if (-not $sha) { throw (New-ApError -Id 'ApWorktreeError' -Message "Cannot resolve origin/$Default after the fetch.") }
+  $sha
+}
+
+# The commit prepare left the item's worktree at, kept host-side in the run folder (the sandbox cannot write it).
+# `autopilot push` requires it to be an ancestor of what it pushes.
+function Get-WtPreparedFile([string]$RunId, [int]$Index) { Join-Path (Join-Path (Get-ApPaths).Runs $RunId) "prepared-$Index.json" }
+function Write-WtPrepared([string]$RunId, [int]$Index, [string]$Branch, [string]$Base) {
+  $text = ConvertTo-Json -InputObject ([ordered]@{ branch = $Branch; base = $Base }) -Compress
+  Set-Content -LiteralPath (Get-WtPreparedFile $RunId $Index) -Value $text -NoNewline -Encoding utf8NoBOM
 }
 
 function Invoke-ApWorktreePrepareCommand {
@@ -105,8 +121,12 @@ function Invoke-ApWorktreePrepareCommand {
           $sha = ([string](Invoke-WtGit ((Get-ApCloneGit $clone) + @('rev-parse', 'FETCH_HEAD'))).StdOut).Trim()   # FETCH_HEAD is per clone, so pin it
           [void](Invoke-WtGit ($hard + @('reset', '--hard', $sha)) -AttrSource $sha)
         }
-        # Fast-forward only; a never-pushed branch or local commits ahead of origin are kept (F26).
-        'branch' { $code = Update-WtBranch $clone $path $branch $hard; if ($code) { return $code } }
+        # Always to the host-resolved origin commit, whether local was behind, equal or ahead (Get-WtBranchBase).
+        'branch' {
+          $base = Get-WtBranchBase $clone $branch $default -MustExist:($full.Kind -eq 'pr')
+          [void](Invoke-WtGit ($hard + @('reset', '--hard', $base)) -AttrSource $base)
+        }
+        'detached' { $base = Get-WtDefaultBase $clone $default }   # a reused plan/audit checkout is left as it is
       }
     } else {
       switch ($mode) {
@@ -115,20 +135,18 @@ function Invoke-ApWorktreePrepareCommand {
           $fh = Resolve-WtSha $clone 'FETCH_HEAD'   # FETCH_HEAD is per clone: resolve once, use for both
           [void](Invoke-WtGit ((Get-ApCloneGit $clone) + @('worktree', 'add', '--detach', $path, $(if ($fh -cmatch '^[0-9a-f]{40,64}$') { $fh } else { 'FETCH_HEAD' }))) -AttrSource $fh)
         }
-        'detached' { [void](Invoke-WtGit ((Get-ApCloneGit $clone) + @('worktree', 'add', '--detach', $path, "origin/$default")) -AttrSource (Resolve-WtSha $clone "origin/$default")) }
+        'detached' {
+          $base = Get-WtDefaultBase $clone $default
+          [void](Invoke-WtGit ((Get-ApCloneGit $clone) + @('worktree', 'add', '--detach', $path, $base)) -AttrSource $base)
+        }
         default {
-          if ($full.Kind -eq 'pr' -or (Test-WtRef $clone "refs/heads/$branch")) {
-            [void](Invoke-WtGit ((Get-ApCloneGit $clone) + @('worktree', 'add', $path, $branch)) -AttrSource (Resolve-WtSha $clone "refs/heads/$branch"))
-            $admin = Get-WtAdminDir $clone $path
-            if (-not $admin) { throw (New-ApError -Id 'ApWorktreeError' -Message "The new worktree $path is not registered by the clone.") }
-            $code = Update-WtBranch $clone $path $branch (Get-WtHardGit $admin $path)   # an existing local branch may be stale
-            if ($code) { return $code }
-          }
-          elseif (Test-WtRef $clone "origin/$branch") { [void](Invoke-WtGit ((Get-ApCloneGit $clone) + @('worktree', 'add', '-b', $branch, $path, "origin/$branch")) -AttrSource (Resolve-WtSha $clone "origin/$branch")) }
-          else { [void](Invoke-WtGit ((Get-ApCloneGit $clone) + @('worktree', 'add', '-b', $branch, $path, "origin/$default")) -AttrSource (Resolve-WtSha $clone "origin/$default")) }
+          # -B: a local branch of that name (possibly moved or pre-created by an agent) is forced to the host-resolved base.
+          $base = Get-WtBranchBase $clone $branch $default -MustExist:($full.Kind -eq 'pr')
+          [void](Invoke-WtGit ((Get-ApCloneGit $clone) + @('worktree', 'add', '-B', $branch, $path, $base)) -AttrSource $base)
         }
       }
     }
+    if ($mode -ne 'fork') { Write-WtPrepared $runId $full.Index $(if ($mode -eq 'branch') { $branch } else { '' }) $base }
   } catch {
     Write-Error -Message (Protect-ApText "autopilot worktree: $($_.Exception.Message)") -ErrorAction Continue
     return 2

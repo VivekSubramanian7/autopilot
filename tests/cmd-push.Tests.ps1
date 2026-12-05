@@ -4,7 +4,13 @@ BeforeAll {
     $dir = Join-Path (Get-ApPaths).Runs 'r1'
     New-Item -ItemType Directory -Path $dir -Force | Out-Null
     Set-Content (Join-Path $dir 'queue-work.json') (ConvertTo-Json @{ runId = 'r1'; phase = 'work'; items = @($Items) } -Depth 5)
+    # What `autopilot worktree prepare` records for each item: the branch (story/PR items) and the base commit.
+    foreach ($i in @($Items)) {
+      $b = if ($i.kind -in 'story', 'pr') { [string]$i.branch } else { '' }
+      Set-Content (Join-Path $dir "prepared-$($i.index).json") (ConvertTo-Json -Compress @{ branch = $b; base = $script:Base }) -NoNewline
+    }
   }
+  $script:Base = 'b' * 40
   # A worktree folder with its .git pointer, and the clone's admin dir with the back-pointer, as git makes them.
   function script:New-Wt([string]$Folder) {
     $wt = Join-Path $script:Ws "o__r/.wt/$Folder"
@@ -37,7 +43,7 @@ Describe 'autopilot push' {
   AfterAll {
     if ($null -eq $script:OldHome) { Remove-Item Env:AUTOPILOT_HOME -ErrorAction SilentlyContinue } else { $env:AUTOPILOT_HOME = $script:OldHome }
     Remove-Item Env:GIT_DIR, Env:GIT_SSH_COMMAND -ErrorAction SilentlyContinue
-    Remove-Variable -Name ApPushTestCalls, ApPushTestRemote, ApPushTestAncestor, ApPushTestHead -Scope Global -ErrorAction SilentlyContinue
+    Remove-Variable -Name ApPushTestCalls, ApPushTestRemote, ApPushTestAncestor, ApPushTestHead, ApPushTestBaseAncestor -Scope Global -ErrorAction SilentlyContinue
   }
   BeforeEach {
     $root = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
@@ -49,6 +55,7 @@ Describe 'autopilot push' {
     $global:ApPushTestRemote = ''          # ls-remote output: '' means the branch is new
     $global:ApPushTestAncestor = 0         # merge-base --is-ancestor exit code
     $global:ApPushTestHead = 'refs/heads/agent/issue-12-s1'   # symbolic-ref HEAD; '' means detached (exit 1)
+    $global:ApPushTestBaseAncestor = 0   # merge-base --is-ancestor <prepared base> HEAD exit code
     Mock Invoke-ApExternal -ModuleName Autopilot -MockWith {
       $global:ApPushTestCalls.Add(@{ Name = $Name; Args = [string[]]$Arguments; Clean = [bool]$CleanEnvironment; Env = $Environment })
       $out = ''; $code = 0
@@ -59,6 +66,7 @@ Describe 'autopilot push' {
         else { $out = "$global:ApPushTestHead`n" }
       }
       elseif ($Arguments -contains 'ls-remote') { $out = $global:ApPushTestRemote }
+      elseif ($Arguments -contains 'merge-base' -and $Arguments -contains ('b' * 40)) { $code = $global:ApPushTestBaseAncestor }
       elseif ($Arguments -contains 'merge-base') { $code = $global:ApPushTestAncestor }
       [pscustomobject]@{ ExitCode = $code; StdOut = $out; StdErr = '' }
     }
@@ -179,6 +187,31 @@ Describe 'autopilot push' {
     $wt = New-Wt 'agent-issue-12-s1'
     $global:ApPushTestHead = ''
     Write-Queue @(Q @{ kind = 'pr'; number = 40; jobs = @('fix_ci'); worktree = $wt.Path })
+    (Push).Code | Should -Be 5
+    @(PushCall).Count | Should -Be 0
+  }
+  It 'refuses (exit 5) when HEAD does not contain the base commit prepare recorded' {
+    $wt = New-Wt 'agent-issue-12-s1'
+    Write-Queue @(Q @{ worktree = $wt.Path })
+    $global:ApPushTestBaseAncestor = 1
+    $r = Push
+    $r.Code | Should -Be 5
+    ($r.Err -join ' ') | Should -Match 'prepare started this item from'
+    @(PushCall).Count | Should -Be 0
+  }
+  It 'refuses (exit 5) an item with no prepare record, or one recorded for another branch' {
+    $wt = New-Wt 'agent-issue-12-s1'
+    Write-Queue @(Q @{ worktree = $wt.Path })
+    $rec = Join-Path (Get-ApPaths).Runs 'r1/prepared-1.json'
+    Remove-Item $rec
+    $r = Push
+    $r.Code | Should -Be 5
+    ($r.Err -join ' ') | Should -Match 'not prepared'
+    Set-Content $rec (ConvertTo-Json -Compress @{ branch = 'agent/issue-99-s1'; base = $script:Base }) -NoNewline
+    $r = Push
+    $r.Code | Should -Be 5
+    ($r.Err -join ' ') | Should -Match 'prepared for'
+    Set-Content $rec '{"branch":"agent/issue-12-s1","base":"HEAD"}' -NoNewline
     (Push).Code | Should -Be 5
     @(PushCall).Count | Should -Be 0
   }
