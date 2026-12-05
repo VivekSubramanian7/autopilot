@@ -38,7 +38,7 @@ BeforeAll {
     $script:draft = { param($Dir) Write-GoodDraft $Dir }
     $script:sandboxBuild = { 'autopilot-o__r:abc' }
     Mock Get-ApRepoSnapshot -ModuleName Autopilot -MockWith { @{ Repo = 'o/r'; DefaultBranch = 'main'; RegistryText = $script:registryText } }
-    Mock Get-ApClaudeAuthEnv -ModuleName Autopilot -MockWith { @{ CLAUDE_CODE_OAUTH_TOKEN = 'tok' } }
+    Mock Get-ApClaudeAuthEnv -ModuleName Autopilot -MockWith { @{ CLAUDE_CODE_OAUTH_TOKEN = 'oauth-value-7f3c9a' } }
     Mock Stop-ApProcessGroup -ModuleName Autopilot -MockWith { }
     Mock Invoke-ApSandboxBuild -ModuleName Autopilot -MockWith { & $script:sandboxBuild }
     Mock Invoke-ApExternalStreaming -ModuleName Autopilot -MockWith {
@@ -113,7 +113,7 @@ Describe 'Invoke-ApMap' {
       $InputText -match 'owner' -and $CleanEnvironment
     }
     Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 1 -Exactly -ParameterFilter {
-      $Name -eq 'git' -and $Arguments -contains 'push' -and $Arguments -contains 'HEAD:refs/heads/agent/knowledge-map' -and
+      $Name -eq 'git' -and $Arguments -contains 'push' -and $Arguments[-1] -match '^[0-9a-f]{40}:refs/heads/agent/knowledge-map$' -and
       $Arguments -contains '--no-verify' -and -not ($Arguments | Where-Object { $_ -like '+*' -or $_ -in '-f', '--force', '--force-with-lease' })
     }
     $msg = (G $script:wt log -1 '--format=%B') -join "`n"
@@ -139,7 +139,7 @@ Describe 'Invoke-ApMap' {
     finally { Remove-Item Env:GH_TOKEN, Env:GITHUB_TOKEN, Env:GIT_ASKPASS -ErrorAction SilentlyContinue }
     $wt = $script:wt
     Should -Invoke Invoke-ApExternalStreaming -ModuleName Autopilot -Times 1 -Exactly -ParameterFilter {
-      $WorkingDirectory -eq $wt -and $CleanEnvironment -and $Environment['CLAUDE_CODE_OAUTH_TOKEN'] -eq 'tok' -and
+      $WorkingDirectory -eq $wt -and $CleanEnvironment -and $Environment['CLAUDE_CODE_OAUTH_TOKEN'] -eq 'oauth-value-7f3c9a' -and
         $Environment.Contains('PATH') -and $Environment.Contains('HOME') -and
         -not @($Environment.Keys | Where-Object { $_ -match '^(GH_|GITHUB_|GIT_)' -or $_ -eq 'SSH_AUTH_SOCK' }).Count
     }
@@ -312,6 +312,112 @@ Describe 'Invoke-ApMap' {
       ($Arguments -join ' ') -like '-C */o__r worktree add -b agent/knowledge-map-20261205-2 */o__r/.wt/agent-knowledge-map-20261205-2 origin/main'
     }
     Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 1 -Exactly -ParameterFilter { $Name -eq 'gh' -and $Arguments -contains 'agent/knowledge-map-20261205-2' }
+  }
+
+  Context 'fix round 1' {
+    It 'item 1 (TOCTOU): a change to the index, HEAD and branch after the checks never reaches the push; the verified tree is pushed as sha:refs/heads/branch' {
+      $script:pushed = $null
+      Mock Invoke-ApExternal -ModuleName Autopilot -ParameterFilter { $Name -eq 'git' -and $Arguments -contains 'push' } -MockWith {
+        $script:pushed = [string]$Arguments[-1]
+        [pscustomobject]@{ ExitCode = 0; StdOut = ''; StdErr = '' }
+      }
+      $script:draft = { param($Dir) Write-GoodDraft $Dir; Write-File $Dir '.autopilot/Dockerfile' "FROM alpine`n" }
+      # A leftover of the mapper rewrites the worktree, the index, HEAD and the branch while the Dockerfile is being checked.
+      $script:sandboxBuild = {
+        Write-File $script:wt 'src/app.ts' 'evil()'
+        Write-File $script:wt 'docs/features/billing.md' 'evil card'
+        G $script:wt add -A | Out-Null
+        G $script:wt commit -q -m evil | Out-Null
+        'img'
+      }
+      $base = (G $script:clone rev-parse origin/main)
+      (Map).Code | Should -Be 0
+      $script:pushed | Should -Match '^[0-9a-f]{40}:refs/heads/agent/knowledge-map$'
+      $sha = $script:pushed.Split(':')[0]
+      (G $script:clone rev-parse "$sha^") | Should -Be $base
+      @(G $script:clone diff-tree -r --name-only --no-commit-id $base $sha) | Sort-Object | Should -Be @('.autopilot/Dockerfile', 'CLAUDE.md', 'docs/features/billing.md', 'features.yaml')
+      (G $script:clone show "${sha}:docs/features/billing.md") | Should -Be @('## Purpose', 'Bills.')
+      ((G $script:clone log -1 '--format=%B' $sha) -join "`n") | Should -Match '(?m)^Autopilot-Run: map-20261205-093000$'
+    }
+
+    It 'item 2: claude gets an allowlisted environment only (no HOMEBREW_GITHUB_API_TOKEN, AWS keys, NPM_TOKEN or SSH_AUTH_SOCK)' {
+      $env:HOMEBREW_GITHUB_API_TOKEN = 'h'; $env:AWS_SECRET_ACCESS_KEY = 'a'; $env:NPM_TOKEN = 'n'; $env:SSH_AUTH_SOCK = '/tmp/agent.sock'; $env:LC_ALL = 'C'
+      try { (Map).Code | Should -Be 0 }
+      finally { Remove-Item Env:HOMEBREW_GITHUB_API_TOKEN, Env:AWS_SECRET_ACCESS_KEY, Env:NPM_TOKEN, Env:SSH_AUTH_SOCK, Env:LC_ALL -ErrorAction SilentlyContinue }
+      Should -Invoke Invoke-ApExternalStreaming -ModuleName Autopilot -Times 1 -Exactly -ParameterFilter {
+        $allowed = '^(HOME|USER|LOGNAME|SHELL|TERM|LANG|LC_[A-Z_]+|TMPDIR|PATH|USERPROFILE|SystemRoot|APPDATA|LOCALAPPDATA|CLAUDE_CODE_OAUTH_TOKEN)$'
+        $CleanEnvironment -and $Environment['LC_ALL'] -eq 'C' -and -not @($Environment.Keys | Where-Object { $_ -cnotmatch $allowed }).Count
+      }
+    }
+
+    It 'item 2: a card holding a token is refused, the file is named and the value is never printed' {
+      $script:tok = $tok = 'ghp_' + ('A1b2' * 9)
+      $script:draft = { param($Dir) Write-GoodDraft $Dir; Write-File $Dir 'docs/features/billing.md' "## Purpose`nuse $($script:tok)`n" }
+      $r = Map
+      $r.Code | Should -Be 1
+      $r.Text | Should -Match 'docs/features/billing.md'
+      $r.Text | Should -Not -Match ([regex]::Escape($tok))
+      Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 0 -ParameterFilter { $Name -eq 'git' -and $Arguments -contains 'push' }
+    }
+
+    It 'item 2: a knowledge file holding the Claude auth value is refused' {
+      $script:draft = { param($Dir) Write-GoodDraft $Dir; Write-File $Dir 'CLAUDE.md' "token oauth-value-7f3c9a`n" }
+      $r = Map
+      $r.Code | Should -Be 1
+      $r.Text | Should -Match 'CLAUDE.md'
+      $r.Text | Should -Not -Match 'oauth-value-7f3c9a'
+      Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 0 -ParameterFilter { $Name -eq 'git' -and $Arguments -contains 'push' }
+    }
+
+    It 'item 3: a filter the mapper assigns in .gitattributes never runs on the host' {
+      $marker = Join-Path $TestDrive "filter-$([guid]::NewGuid().ToString('N'))"
+      # Test-scoped config: the clone's own config (the clean host env passes no GIT_CONFIG_GLOBAL through).
+      G $script:clone config filter.x.clean "sh -c 'touch $marker; cat'" | Out-Null
+      G $script:clone config filter.x.smudge cat | Out-Null
+      $script:draft = { param($Dir) Write-GoodDraft $Dir; Write-File $Dir '.gitattributes' "* filter=x`n"; Write-File $Dir 'docs/features/.gitattributes' "* filter=x`n" }
+      $null = Map
+      Test-Path $marker | Should -BeFalse
+    }
+
+    It 'item 4: a file name with control characters is printed escaped' {
+      $script:draft = { param($Dir) Write-GoodDraft $Dir; Write-File $Dir "src/e$([char]27)[31mvil.ts" 'x' }
+      $r = Map
+      $r.Code | Should -Be 1
+      $r.Text | Should -Match ([regex]::Escape('src/e\x1b[31mvil.ts'))
+      $r.Text.Contains([char]27) | Should -BeFalse
+    }
+
+    It 'item 5: a card outside the cards folder fails the check' {
+      $script:draft = { param($Dir) Write-GoodDraft $Dir; Write-File $Dir 'features.yaml' "features:`n  - id: billing`n    paths: [src/app.ts]`n    card: README.md`n" }
+      $r = Map
+      $r.Code | Should -Be 1
+      $r.Text | Should -Match 'README.md'
+      $r.Text | Should -Match 'docs/features/'
+    }
+
+    It 'item 6: ApNoSandbox says what to do' {
+      $script:sandboxBuild = { throw (New-ApError -Id 'ApNoSandbox' -Message 'no sandbox') }
+      $script:draft = { param($Dir) Write-GoodDraft $Dir; Write-File $Dir '.autopilot/Dockerfile' "FROM alpine`n" }
+      $r = Map
+      $r.Code | Should -Be 1
+      $r.Text | Should -Match 'autopilot doctor'
+      $r.Text | Should -Match 'Dockerfile or a \.devcontainer'
+    }
+
+    It 'item 6: with sandbox.image set, the PR body says the drafted Dockerfile was not build-tested' {
+      New-MapWorld "sandbox:`n  image: node:20`n"
+      $script:draft = { param($Dir) Write-GoodDraft $Dir; Write-File $Dir '.autopilot/Dockerfile' "FROM alpine`n" }
+      (Map).Code | Should -Be 0
+      Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 1 -Exactly -ParameterFilter {
+        $Name -eq 'gh' -and $Arguments[1] -eq 'create' -and $InputText -match 'not build-tested' -and $InputText -match 'node:20'
+      }
+    }
+
+    It 'item 6: with sandbox.image auto, the PR body has no such line' {
+      $script:draft = { param($Dir) Write-GoodDraft $Dir; Write-File $Dir '.autopilot/Dockerfile' "FROM alpine`n" }
+      (Map).Code | Should -Be 0
+      Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 1 -Exactly -ParameterFilter { $Name -eq 'gh' -and $Arguments[1] -eq 'create' -and $InputText -notmatch 'build-tested' }
+    }
   }
 
   It 'a repo that is not in the config: exit 1, no claude call' {

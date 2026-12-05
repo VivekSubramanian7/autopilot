@@ -6,8 +6,13 @@
 # hook or repo-controlled setting runs. Claude gets no GitHub credential.
 # Exit 0 mapped (or already mapped), 1 usage, config or a failed check, 2 git or gh failure.
 
-# Inherited variables Claude never gets: GitHub tokens, git's own settings and askpass hooks, the ssh agent.
-$script:MapClaudeEnvDeny = '^(GH_|GITHUB_|GIT_)|^(SSH_AUTH_SOCK|SSH_ASKPASS)$'
+# The only inherited variables Claude gets (an allowlist): enough to find its tools, its home and the Keychain login, and
+# the locale. Never a token (GH_TOKEN, HOMEBREW_GITHUB_API_TOKEN, NPM_TOKEN, cloud keys) and never the ssh agent.
+$script:MapClaudeEnvAllow = '^(HOME|USER|LOGNAME|SHELL|TERM|LANG|LC_[A-Z_]+|TMPDIR|PATH)$'
+
+# The empty tree: with GIT_ATTR_SOURCE pointing at it, host git reads no .gitattributes the mapper wrote (git 2.40+), so no
+# filter, diff or merge driver the attributes name can run.
+$script:MapEmptyTree = '4b825dc642cb6eb9a060e54bf8d69288fbee4904'
 
 $script:MapPrBody = @'
 <!-- autopilot:map -->
@@ -16,16 +21,35 @@ $script:MapPrBody = @'
 This is a draft for you to correct. Edit anything here before you merge, and edit these files freely afterwards: the owner's edits always win. Agents add to the cards' lessons but never undo your changes.
 '@
 
-# The environment of the mapper's claude: this process's environment without the denied names, plus the auth env. Passed
-# with -CleanEnvironment, so nothing else is inherited.
+# The environment of the mapper's claude: Get-ApHostEnv without the ssh agent, the allowlisted names, then the auth env.
+# Passed with -CleanEnvironment, so nothing else is inherited.
 function Get-MapClaudeEnv([hashtable]$AuthEnv) {
-  $e = @{}
+  $e = Get-ApHostEnv
+  $e.Remove('SSH_AUTH_SOCK')
   $vars = [Environment]::GetEnvironmentVariables()
   foreach ($k in $vars.Keys) {
-    if ([string]$k -notmatch $script:MapClaudeEnvDeny) { $e[[string]$k] = [string]$vars[$k] }
+    if ([string]$k -cmatch $script:MapClaudeEnvAllow -and $vars[$k]) { $e[[string]$k] = [string]$vars[$k] }
   }
   foreach ($k in $AuthEnv.Keys) { $e[[string]$k] = [string]$AuthEnv[$k] }
   $e
+}
+
+# Host git for the map flow: the hardened clean environment, plus no attributes from the worktree (GIT_ATTR_SOURCE) and no
+# global attributes file. Returns the result; Invoke-MapGit throws on a non-zero exit.
+function Invoke-MapGitRaw([string[]]$GitArgs) {
+  $e = Get-ApHardHostEnv
+  $n = [int]$e['GIT_CONFIG_COUNT']
+  $e["GIT_CONFIG_KEY_$n"] = 'core.attributesFile'
+  $e["GIT_CONFIG_VALUE_$n"] = '/dev/null'
+  $e['GIT_CONFIG_COUNT'] = "$($n + 1)"
+  $e['GIT_ATTR_SOURCE'] = $script:MapEmptyTree
+  Invoke-ApExternal -Name 'git' -Arguments $GitArgs -Environment $e -CleanEnvironment
+}
+
+function Invoke-MapGit([string[]]$GitArgs) {
+  $r = Invoke-MapGitRaw $GitArgs
+  if ($r.ExitCode -ne 0) { throw (New-ApError -Id 'ApExternalError' -Message (Protect-ApText "git $($GitArgs -join ' ') exited $($r.ExitCode): $(([string]$r.StdErr).Trim())")) }
+  $r
 }
 
 # Splits git's -z output into its fields.
@@ -47,54 +71,66 @@ function Get-MapBranch([string]$Clone, [string]$Workspace, [string]$Repo, [strin
   throw (New-ApError -Id 'ApWorktreeError' -Message "Every branch name from $base to $base-$day-99 is taken.")
 }
 
-# The deterministic checks after the mapper ran (stages everything first). Returns the list of problems; empty means good.
-# Dockerfile is set to $true in $State when an allowed .autopilot/Dockerfile was drafted.
-function Test-MapDraft([string[]]$Hard, [string]$Base, [string]$Branch, $RepoConfig, [bool]$DockerAllowed, [hashtable]$State) {
+# Stages the mapper's work and writes it as a tree. Everything later (the checks, the commit, the push) uses that tree id
+# only, never HEAD, the index or the work tree again: a leftover process may still change those. Returns @{ Tree; Errors }.
+function New-MapTree([string[]]$Hard, [string]$Base, [string]$Branch) {
+  $head = ([string](Invoke-MapGit ($Hard + @('rev-parse', '--verify', 'HEAD^{commit}'))).StdOut).Trim()
+  $ref = ([string](Invoke-MapGitRaw ($Hard + @('symbolic-ref', '-q', 'HEAD'))).StdOut).Trim()
+  if ($head -cne $Base -or $ref -cne "refs/heads/$Branch") {
+    return @{ Tree = $null; Errors = @("The mapper moved HEAD or committed; it must only write files (HEAD is $head on '$ref').") }
+  }
+  [void](Invoke-MapGit ($Hard + @('add', '-A')))
+  $tree = ([string](Invoke-MapGit ($Hard + @('write-tree'))).StdOut).Trim()
+  if ($tree -cnotmatch '^[0-9a-f]{40}([0-9a-f]{24})?$') { throw (New-ApError -Id 'ApExternalError' -Message "git write-tree returned '$tree'.") }
+  @{ Tree = $tree; Errors = @() }
+}
+
+# The deterministic checks of one tree against the base commit. Returns the list of problems; empty means good. Sets
+# $State.Dockerfile when an allowed .autopilot/Dockerfile was drafted. $Secrets: values no knowledge file may contain.
+function Test-MapTree([string[]]$Hard, [string]$Base, [string]$Tree, $RepoConfig, [bool]$DockerAllowed, [hashtable]$State, [string[]]$Secrets) {
   $errors = [System.Collections.Generic.List[string]]::new()
   $registryPath = [string]$RepoConfig['knowledge']['registry']
   $cardsDir = ([string]$RepoConfig['knowledge']['cards_dir']).TrimEnd('/')
 
-  $head = ([string](Invoke-WtGit ($Hard + @('rev-parse', '--verify', 'HEAD^{commit}'))).StdOut).Trim()
-  $ref = Invoke-WtHostGit ($Hard + @('symbolic-ref', '-q', 'HEAD'))
-  if ($head -cne $Base -or ([string]$ref.StdOut).Trim() -cne "refs/heads/$Branch") {
-    $errors.Add("The mapper moved HEAD or committed; it must only write files (HEAD is $head on '$(([string]$ref.StdOut).Trim())').")
-    return $errors
+  # --raw -z: ':<old mode> <new mode> <old sha> <new sha> <status>' then the path, NUL-separated (no name can spoof it).
+  $raw = Split-MapZ (Invoke-MapGit ($Hard + @('diff-tree', '-r', '--raw', '-z', '--no-renames', '--ignore-submodules=none', '--no-abbrev', $Base, $Tree, '--'))).StdOut
+  $changed = [System.Collections.Generic.List[hashtable]]::new()
+  for ($i = 0; $i -lt $raw.Count - 1; $i++) {
+    if (-not $raw[$i].StartsWith(':')) { continue }
+    $f = $raw[$i].Substring(1).Split(' ')
+    $changed.Add(@{ OldMode = $f[0]; NewMode = $f[1]; NewSha = $f[3]; Path = $raw[$i + 1] })
+    $i++
   }
-
-  [void](Invoke-WtGit ($Hard + @('add', '-A')))
-  $diff = @('diff', '--cached', '--no-renames', '--ignore-submodules=none', '-z')
-  $names = Split-MapZ (Invoke-WtGit ($Hard + $diff + @('--name-only', $Base, '--'))).StdOut
-  $raw = Split-MapZ (Invoke-WtGit ($Hard + $diff + @('--raw', $Base, '--'))).StdOut
-  if (-not $names.Count) { $errors.Add('The mapper changed nothing.') }
-
-  foreach ($p in $names) {
+  if (-not $changed.Count) { $errors.Add('The mapper changed nothing.') }
+  foreach ($c in $changed) {
+    $p = $c.Path
     $ok = $p -ceq 'CLAUDE.md' -or $p -ceq $registryPath -or ($cardsDir -and $p.StartsWith("$cardsDir/", [StringComparison]::Ordinal)) -or
       ($DockerAllowed -and $p -ceq '.autopilot/Dockerfile')
     if (-not $ok) {
       $why = if ($p -ceq '.autopilot/Dockerfile') { ' (the repo already had .autopilot/Dockerfile or a .devcontainer/ folder)' } else { '' }
       $errors.Add("The mapper changed '$p', which is not a knowledge file$why. It may write only CLAUDE.md, $registryPath, $cardsDir/** and a new .autopilot/Dockerfile.")
     }
-  }
-  # --raw -z: ':<old mode> <new mode> <old sha> <new sha> <status>' then the path.
-  for ($i = 0; $i -lt $raw.Count - 1; $i++) {
-    if (-not $raw[$i].StartsWith(':')) { continue }
-    $modes = $raw[$i].Substring(1).Split(' ')
-    $p = $raw[$i + 1]
-    $i++
-    if (@($modes[0], $modes[1]) | Where-Object { $_ -in '120000', '160000' }) {
+    if (@($c.OldMode, $c.NewMode) | Where-Object { $_ -in '120000', '160000' }) {
       $errors.Add("'$p' is a symbolic link or a submodule; the knowledge files must be plain files.")
+      continue
     }
-    if ($p -ceq '.autopilot/Dockerfile' -and $DockerAllowed -and $modes[1] -ne '000000') { $State.Dockerfile = $true }
+    if ($c.NewMode -eq '000000') { continue }
+    if ($p -ceq '.autopilot/Dockerfile' -and $DockerAllowed) { $State.Dockerfile = $true }
+    # No secret in what would be pushed: the project's patterns and the values of Claude's own auth env. The value is never shown.
+    $text = [string](Invoke-MapGit ($Hard + @('cat-file', 'blob', $c.NewSha))).StdOut
+    if ((Test-ApContainsSecret $text) -or @($Secrets | Where-Object { $_ -and $_.Length -ge 8 -and $text.Contains($_) }).Count) {
+      $errors.Add("'$p' appears to contain a secret or token; autopilot never commits one.")
+    }
   }
   if ($errors.Count) { return $errors }
 
-  # The registry and the file list come from the index (what the commit will hold), never from the file system.
-  $blob = Invoke-WtHostGit ($Hard + @('cat-file', 'blob', ":$registryPath"))
+  # The registry and the file list come from the tree itself, never from the file system.
+  $blob = Invoke-MapGitRaw ($Hard + @('cat-file', 'blob', "${Tree}:$registryPath"))
   $text = if ($blob.ExitCode -eq 0) { [string]$blob.StdOut } else { $null }
   $registry = Read-ApRegistry -Text $text
   foreach ($e in @($registry.Errors)) { $errors.Add("${registryPath}: $($e.Path): $($e.Message)") }
   if (-not $registry.Errors.Count -and -not $registry.Features.Count) { $errors.Add("$registryPath lists no features.") }
-  $files = Split-MapZ (Invoke-WtGit ($Hard + @('ls-files', '-z'))).StdOut
+  $files = Split-MapZ (Invoke-MapGit ($Hard + @('ls-tree', '-r', '--name-only', '-z', $Tree))).StdOut
   foreach ($id in @($registry.Features.Keys | Sort-Object)) {
     $f = $registry.Features[$id]
     if (-not @($f.Paths).Count) { $errors.Add("Feature '$id' has no paths.") }
@@ -104,7 +140,9 @@ function Test-MapDraft([string[]]$Hard, [string]$Base, [string]$Branch, $RepoCon
       if (-not @($files | Where-Object { Test-ApPathOverlap $p $_ }).Count) { $errors.Add("Feature '$id': the path '$p' matches no file.") }
     }
     $card = if ($f.Card) { [string]$f.Card } else { "$cardsDir/$id.md" }
-    if ($files -cnotcontains $card) { $errors.Add("Feature '$id': the card '$card' does not exist.") }
+    if (-not $card.StartsWith("$cardsDir/", [StringComparison]::Ordinal) -or $card.Contains('..')) {
+      $errors.Add("Feature '$id': the card '$card' must be under $cardsDir/.")
+    } elseif ($files -cnotcontains $card) { $errors.Add("Feature '$id': the card '$card' does not exist.") }
   }
   $errors
 }
@@ -117,7 +155,7 @@ function Invoke-ApMap {
     [switch]$Refresh,
     [DateTimeOffset]$Now = [DateTimeOffset]::UtcNow
   )
-  $fail = { param([string]$Msg) Write-Error -Message (Protect-ApText "autopilot map: $Msg") -ErrorAction Continue }
+  $fail = { param([string]$Msg) Write-Error -Message (Protect-ApText (ConvertTo-ApPrintable "autopilot map: $Msg")) -ErrorAction Continue }
   $made = $null   # @{ Branch; Path } once the worktree exists
   $leftAt = { if ($made) { Write-Host "autopilot map: left for inspection: branch $($made.Branch), worktree $($made.Path). Nothing was pushed." } }
   try {
@@ -149,8 +187,8 @@ function Invoke-ApMap {
     $admin = Get-WtAdminDir $clone $pick.Path
     if (-not $admin) { throw (New-ApError -Id 'ApWorktreeError' -Message "The new worktree $($pick.Path) is not registered by the clone.") }
     $hard = [string[]](Get-WtHardGit $admin $pick.Path)
-    $base = ([string](Invoke-WtGit ($hard + @('rev-parse', '--verify', 'HEAD^{commit}'))).StdOut).Trim()
-    $tracked = Split-MapZ (Invoke-WtGit ($hard + @('ls-tree', '-r', '--name-only', '-z', $base))).StdOut
+    $base = ([string](Invoke-MapGit ($hard + @('rev-parse', '--verify', 'HEAD^{commit}'))).StdOut).Trim()
+    $tracked = Split-MapZ (Invoke-MapGit ($hard + @('ls-tree', '-r', '--name-only', '-z', $base))).StdOut
     $dockerAllowed = -not @($tracked | Where-Object { $_ -ceq '.autopilot/Dockerfile' -or $_.StartsWith('.devcontainer/', [StringComparison]::Ordinal) }).Count
 
     # Claude, headless, in the worktree; same process-group handling as `autopilot run`.
@@ -175,35 +213,50 @@ function Invoke-ApMap {
     }
 
     $state = @{ Dockerfile = $false }
-    $errors = @(Test-MapDraft $hard $base $pick.Branch $rc $dockerAllowed $state)
+    $nt = New-MapTree $hard $base $pick.Branch
+    $errors = @($nt.Errors)
+    $tree = $nt.Tree
+    if (-not $errors.Count) { $errors = @(Test-MapTree $hard $base $tree $rc $dockerAllowed $state ([string[]]@($authEnv.Values))) }
+    $image = [string]$rc['sandbox']['image']
     if (-not $errors.Count -and $state.Dockerfile) {
       try { [void](Invoke-ApSandboxBuild -Repo $Repo -WorktreePath $pick.Path) }
       catch {
-        $errors = @(if ($_.FullyQualifiedErrorId -eq 'ApNoSandbox') { "The drafted .autopilot/Dockerfile cannot be checked: there is no sandbox to build it in ($($_.Exception.Message))." }
-          else { "The drafted .autopilot/Dockerfile does not build: $($_.Exception.Message)" })
+        $errors = @(if ($_.FullyQualifiedErrorId -eq 'ApNoSandbox') {
+            "The drafted .autopilot/Dockerfile cannot be build-tested: there is no sandbox ($($_.Exception.Message)). Enable or install the sandbox as ``autopilot doctor`` describes and run ``autopilot map`` again, or add a Dockerfile or a .devcontainer/ to the repo first."
+          } else { "The drafted .autopilot/Dockerfile does not build: $($_.Exception.Message)" })
       }
     }
     if ($errors.Count) {
       & $fail "the mapper's draft failed the checks:"
-      foreach ($e in $errors) { Write-Host (Protect-ApText "  - $e") }
+      foreach ($e in $errors) { Write-Host (Protect-ApText (ConvertTo-ApPrintable "  - $e")) }
       & $leftAt
       return 1
     }
 
-    [void](Invoke-WtGit ($hard + @('commit', '--no-verify', '-q', '-m', 'docs: knowledge layer (autopilot map)', '-m', "Autopilot-Run: map-$stamp")))
-    # Push a new branch with the push command's fixed settings; never forced (the branch must not exist on origin).
+    # The commit is built from the verified tree id alone, with the base as its only parent; HEAD and the index play no part.
+    $msg = "docs: knowledge layer (autopilot map)`n`nAutopilot-Run: map-$stamp`n"
+    $sha = ([string](Invoke-MapGit ($hard + @('commit-tree', $tree, '-p', $base, '-m', $msg.TrimEnd()))).StdOut).Trim()
+    $check = ([string](Invoke-MapGit ($hard + @('rev-parse', '--verify', "$sha^{tree}"))).StdOut).Trim()
+    if ($sha -cnotmatch '^[0-9a-f]{40}([0-9a-f]{24})?$' -or $check -cne $tree) { throw (New-ApError -Id 'ApExternalError' -Message "git commit-tree returned '$sha', which does not hold the verified tree.") }
+    # Push that commit to a new branch with the push command's fixed settings; never forced (the branch must not exist on origin).
     $push = [string[]]($hard + $script:PushHardConfig)
-    $remote = Invoke-WtGit ($push + @('ls-remote', '--heads', 'origin', "refs/heads/$($pick.Branch)"))
+    $remote = Invoke-MapGit ($push + @('ls-remote', '--heads', 'origin', "refs/heads/$($pick.Branch)"))
     if (([string]$remote.StdOut).Trim()) { throw (New-ApError -Id 'ApExternalError' -Message "origin already has $($pick.Branch); autopilot never force-pushes.") }
-    [void](Invoke-WtGit ($push + @('push', '--no-verify', '--no-recurse-submodules', '--porcelain', 'origin', "HEAD:refs/heads/$($pick.Branch)")))
+    [void](Invoke-MapGit ($push + @('push', '--no-verify', '--no-recurse-submodules', '--porcelain', 'origin', "${sha}:refs/heads/$($pick.Branch)")))
     $made = $null   # pushed: from here a failure is a gh one
-    Write-Host "autopilot map: pushed $($pick.Branch)."
+    # The local branch follows, for inspection only; a failure here changes nothing that was pushed.
+    [void](Invoke-MapGitRaw ($hard + @('update-ref', "refs/heads/$($pick.Branch)", $sha, $base)))
+    Write-Host "autopilot map: pushed $($pick.Branch) ($sha)."
 
     $me = ([string](Invoke-HcGhChecked @('api', 'user', '--jq', '.login')).StdOut).Trim()
     $who = @(@($config['reviewers']) | Where-Object { $_ -and [string]$_ -ine $me } | ForEach-Object { [string]$_ })
     $gh = @('pr', 'create', '--repo', $Repo, '--base', $default, '--head', $pick.Branch, '--title=autopilot: knowledge layer', '--body-file', '-')
     if ($who.Count) { $gh += @('--reviewer', ($who -join ',')) }
-    $pr = Invoke-HcGhChecked ([string[]]$gh) $script:MapPrBody
+    $body = $script:MapPrBody
+    if ($state.Dockerfile -and $image -cne 'auto') {
+      $body += "`nNote: ``sandbox.image`` is set to ``$image``, so the drafted ``.autopilot/Dockerfile`` was not build-tested; the sandbox uses that image instead.`n"
+    }
+    $pr = Invoke-HcGhChecked ([string[]]$gh) $body
     Write-Host ([string]$pr.StdOut).Trim()
     0
   } catch {

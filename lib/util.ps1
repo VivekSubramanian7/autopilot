@@ -66,6 +66,16 @@ function Protect-ApText {
   $script:ApSecretRegex.Replace($Text, '[REDACTED]')
 }
 
+# Text for a terminal: every C0 and C1 control character (and DEL) becomes a visible \xHH escape, so a file name or other
+# text someone else wrote cannot move the cursor, recolour the screen or fake a line. Tabs and newlines are escaped too.
+function ConvertTo-ApPrintable {
+  [CmdletBinding()]
+  [OutputType([string])]
+  param([AllowNull()][AllowEmptyString()][string]$Text)
+  if ([string]::IsNullOrEmpty($Text)) { return '' }
+  [regex]::Replace($Text, '[\x00-\x1f\x7f-\x9f]', { param($m) '\x{0:x2}' -f [int][char]$m.Value })
+}
+
 # Writes UTF-8 text (no BOM) atomically: a temp file in the same folder, then one move over the target. Creates the folder.
 function Write-ApFileAtomic {
   [CmdletBinding()]

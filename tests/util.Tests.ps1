@@ -58,3 +58,10 @@ Describe 'secret detection and redaction' {
     Test-ApContainsSecret '' | Should -BeFalse
   }
 }
+
+Describe 'ConvertTo-ApPrintable' {
+  It 'escapes C0, DEL and C1 controls and keeps the rest' {
+    ConvertTo-ApPrintable "a$([char]27)[31mb`n`t$([char]0x7f)$([char]0x9b)é" | Should -BeExactly 'a\x1b[31mb\x0a\x09\x7f\x9bé'
+  }
+  It 'returns an empty string for null' { ConvertTo-ApPrintable $null | Should -BeExactly '' }
+}
