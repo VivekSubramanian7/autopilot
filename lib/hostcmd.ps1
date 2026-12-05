@@ -25,7 +25,8 @@ function Assert-HcNumber([string]$Value, [string]$Option) {
 
 # gh on the agent's behalf: a fixed argument list and a clean environment (no GH_*, BROWSER, PAGER... from the agent).
 function Invoke-HcGh([string[]]$Arguments, [string]$InputText) {
-  $p = @{ Name = 'gh'; Arguments = $Arguments; Environment = (Get-ApHostEnv); CleanEnvironment = $true }
+  # gh runs git itself, so it gets host git's hardening too; it runs in the safe folder (exec.ps1), never the agent's cwd.
+  $p = @{ Name = 'gh'; Arguments = $Arguments; Environment = (Get-ApHardHostEnv); CleanEnvironment = $true }
   if ($PSBoundParameters.ContainsKey('InputText')) { $p.InputText = $InputText }
   Invoke-ApExternal @p
 }

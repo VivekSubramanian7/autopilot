@@ -3,20 +3,8 @@
 # Exit 0 ok, 1 usage or unknown item, 2 git failure, 5 an existing worktree has uncommitted changes (the run lead marks the item agent:failed).
 
 # Host git here runs outside the agent's sandbox (Task 12 ruling 3, item 8): a clean environment (no GIT_* from the caller) and
-# fixed settings passed as GIT_CONFIG_COUNT pairs, so the argument lists stay as they are. The clone's own config and hooks are
-# sandbox-denyWrite, and these settings win over them anyway.
-$script:WtHostGitConfig = [ordered]@{   # spike: M7 (GIT_CONFIG_COUNT needs git 2.31+)
-  'protocol.allow' = 'never'; 'protocol.https.allow' = 'always'; 'protocol.ssh.allow' = 'always'; 'core.sshCommand' = 'ssh'
-  'core.fsmonitor' = 'false'; 'core.hooksPath' = '/dev/null'; 'submodule.recurse' = 'false'
-}
-
-function Get-WtHostGitEnv {
-  $e = Get-ApHostEnv
-  $i = 0
-  foreach ($k in $script:WtHostGitConfig.Keys) { $e["GIT_CONFIG_KEY_$i"] = $k; $e["GIT_CONFIG_VALUE_$i"] = $script:WtHostGitConfig[$k]; $i++ }
-  $e['GIT_CONFIG_COUNT'] = "$i"
-  $e
-}
+# the fixed settings of Get-ApGitHardEnv, so the argument lists stay as they are. It runs in the safe folder (exec.ps1).
+function Get-WtHostGitEnv { Get-ApHardHostEnv }
 
 function Invoke-WtHostGit([string[]]$GitArgs) {
   Invoke-ApExternal -Name 'git' -Arguments $GitArgs -Environment (Get-WtHostGitEnv) -CleanEnvironment

@@ -1,10 +1,22 @@
 #Requires -Version 7.4
+# Where a host command runs when its caller names no folder (Task 12 fix round 2): never the inherited current directory,
+# which is wherever the agent last `cd`'d (gh starts git there, and git would read that folder's .git/config). The autopilot
+# data dir when it exists (only autopilot writes there), else the file system root.
+function Get-ApSafeWorkingDirectory {
+  [CmdletBinding()]
+  [OutputType([string])]
+  param()
+  $data = try { (Get-ApPaths).Home } catch { $null }
+  if ($data -and (Test-Path -LiteralPath $data -PathType Container)) { return [IO.Path]::GetFullPath($data) }
+  [IO.Path]::GetPathRoot([IO.Path]::GetFullPath($HOME))
+}
+
 function New-ApProcessInfo {
   [CmdletBinding()]
   param([string]$Name, [string[]]$Arguments, [string]$WorkingDirectory, [hashtable]$Environment, [bool]$Redirect, [bool]$CleanEnvironment)
   $psi = [System.Diagnostics.ProcessStartInfo]::new($Name)
   foreach ($a in @($Arguments)) { $psi.ArgumentList.Add([string]$a) }
-  if ($WorkingDirectory) { $psi.WorkingDirectory = $WorkingDirectory }
+  $psi.WorkingDirectory = if ($WorkingDirectory) { $WorkingDirectory } else { Get-ApSafeWorkingDirectory }
   if ($CleanEnvironment) { $psi.Environment.Clear() }   # only what Environment names; nothing inherited
   if ($Environment) { foreach ($k in $Environment.Keys) { $psi.Environment[[string]$k] = [string]$Environment[$k] } }
   $psi.UseShellExecute = $false
@@ -152,6 +164,36 @@ function Invoke-ApExternalStreaming {
 
 # The environment for git and gh that autopilot runs on the agent's behalf: only these inherited variables, so nothing the
 # agent exported (GIT_*, GH_*, BROWSER, EDITOR, PAGER, ...) reaches them. Use with -CleanEnvironment.
+# Settings every host git gets, as GIT_CONFIG_COUNT/KEY/VALUE environment entries (git 2.31+), so argument lists stay as they
+# are and the settings beat any repo or user config. gh gets them too: it starts git itself (`git remote -v`, `git config`,
+# sometimes `git status`). No hooks, no fsmonitor, no submodules, only https and ssh, ssh as itself.   # spike: M7
+$script:ApHostGitConfig = [ordered]@{
+  'protocol.allow' = 'never'; 'protocol.https.allow' = 'always'; 'protocol.ssh.allow' = 'always'; 'core.sshCommand' = 'ssh'
+  'core.fsmonitor' = 'false'; 'core.hooksPath' = '/dev/null'; 'submodule.recurse' = 'false'
+}
+
+function Get-ApGitHardEnv {
+  [CmdletBinding()]
+  [OutputType([hashtable])]
+  param()
+  $e = @{}
+  $i = 0
+  foreach ($k in $script:ApHostGitConfig.Keys) { $e["GIT_CONFIG_KEY_$i"] = $k; $e["GIT_CONFIG_VALUE_$i"] = $script:ApHostGitConfig[$k]; $i++ }
+  $e['GIT_CONFIG_COUNT'] = "$i"
+  $e
+}
+
+# Get-ApHostEnv plus Get-ApGitHardEnv: the whole environment of a hardened host git or gh started with -CleanEnvironment.
+function Get-ApHardHostEnv {
+  [CmdletBinding()]
+  [OutputType([hashtable])]
+  param()
+  $e = Get-ApHostEnv
+  $g = Get-ApGitHardEnv
+  foreach ($k in $g.Keys) { $e[$k] = $g[$k] }
+  $e
+}
+
 function Get-ApHostEnv {
   [CmdletBinding()]
   [OutputType([hashtable])]

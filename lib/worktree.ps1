@@ -93,7 +93,8 @@ function Resolve-ApPathManual([string]$Path, [int]$Depth = 0) {
 # The real path of an existing file or folder. /bin/realpath (macOS 13+) when present, else component by component.
 function Resolve-ApRealPath([string]$Path) {
   if (Test-Path -LiteralPath '/bin/realpath' -PathType Leaf) {
-    $r = Invoke-ApExternal -Name '/bin/realpath' -Arguments @($Path)
+    # Host commands run in a fixed folder (exec.ps1), so a relative path is made absolute against the current location first.
+    $r = Invoke-ApExternal -Name '/bin/realpath' -Arguments @([IO.Path]::GetFullPath($Path, (Get-Location).ProviderPath))
     if ($r.ExitCode -ne 0) { throw (New-ApError -Id 'ApWorktreeError' -Message (Protect-ApText "Cannot resolve '$Path': $($r.StdErr.Trim())")) }
     return ([string]$r.StdOut).Trim()
   }

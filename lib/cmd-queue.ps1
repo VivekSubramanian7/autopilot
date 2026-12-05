@@ -29,7 +29,7 @@ function Get-QcCiLog($Pr, [string]$Repo) {
       if ([string]$check.DetailsUrl -notmatch '/actions/runs/(\d+)') { continue }
       $runId = $Matches[1]
       $args_ = @('run', 'view', $runId, '--log-failed', '--repo', $Repo)
-      $r = Invoke-ApExternal -Name 'gh' -Arguments $args_
+      $r = Invoke-ApExternal -Name 'gh' -Arguments $args_ -Environment (Get-ApGitHardEnv)
       if ($r.ExitCode -eq 0) { return @{ Log = [string]$r.StdOut; Note = '' } }
       if ($r.StdErr -match 'HTTP 404|HTTP 410|Not Found|not found|expired|has expired|no longer available') {
         return @{ Log = ''; Note = "GitHub no longer has the log of run $runId (not found or expired)." }

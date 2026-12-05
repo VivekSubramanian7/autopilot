@@ -1,15 +1,17 @@
 #Requires -Version 7.4
 # GitHub snapshot gatherer: every read goes through Invoke-ApExternalJson (gh), so a gh failure throws ApExternalError.
+# gh starts git itself, so its calls carry host git's hardening (Get-ApGitHardEnv) and run in the safe folder (exec.ps1). The
+# owner's own environment is kept (gh may authenticate from it).
 
 function Invoke-GhJson {
   param([Parameter(Mandatory)][string[]]$Arguments)
-  Invoke-ApExternalJson -Name 'gh' -Arguments $Arguments
+  Invoke-ApExternalJson -Name 'gh' -Arguments $Arguments -Environment (Get-ApGitHardEnv)
 }
 
 # Runs a gh call that changes something (comment, label, close). Any failure throws ApExternalError.
 function Invoke-GhAction {
   param([Parameter(Mandatory)][string[]]$Arguments)
-  $r = Invoke-ApExternal -Name 'gh' -Arguments $Arguments
+  $r = Invoke-ApExternal -Name 'gh' -Arguments $Arguments -Environment (Get-ApGitHardEnv)
   if ($r.ExitCode -ne 0) {
     throw (New-ApError -Id 'ApExternalError' -Message (Protect-ApText "gh $($Arguments -join ' ') exited $($r.ExitCode): $($r.StdErr.Trim())"))
   }
