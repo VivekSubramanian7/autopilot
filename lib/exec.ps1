@@ -195,7 +195,9 @@ function Get-ApGitHardEnv {
   [CmdletBinding()]
   [OutputType([hashtable])]
   param()
-  $e = @{ GIT_CONFIG_NOSYSTEM = '1' }
+  # GIT_NO_REPLACE_OBJECTS: refs/replace/<sha> (sandbox-writable, also through packed-refs) would make git read another object
+  # in place of <sha>: a checkout of a verified sha could write an agent's tree while rev-parse still shows the real sha.
+  $e = @{ GIT_CONFIG_NOSYSTEM = '1'; GIT_NO_REPLACE_OBJECTS = '1' }
   $i = 0
   foreach ($pair in $script:ApHostGitConfig) { $e["GIT_CONFIG_KEY_$i"] = $pair[0]; $e["GIT_CONFIG_VALUE_$i"] = $pair[1]; $i++ }
   $e['GIT_CONFIG_COUNT'] = "$i"

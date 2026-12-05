@@ -132,8 +132,9 @@ Describe 'autopilot push' {
     (Push).Code | Should -Be 0
     foreach ($c in GitCalls) {
       $c.Clean | Should -BeTrue
-      # Only autopilot's own pins: GIT_CONFIG_* and the empty-tree GIT_ATTR_SOURCE (Get-WtHardEnv).
-      @($c.Env.Keys | Where-Object { $_ -like 'GIT_*' -and $_ -notlike 'GIT_CONFIG_*' -and $_ -ne 'GIT_ATTR_SOURCE' }) | Should -BeNullOrEmpty
+      # Only autopilot's own pins: GIT_CONFIG_*, GIT_NO_REPLACE_OBJECTS and the empty-tree GIT_ATTR_SOURCE (Get-WtHardEnv).
+      @($c.Env.Keys | Where-Object { $_ -like 'GIT_*' -and $_ -notlike 'GIT_CONFIG_*' -and $_ -notin 'GIT_ATTR_SOURCE', 'GIT_NO_REPLACE_OBJECTS' }) | Should -BeNullOrEmpty
+      $c.Env['GIT_NO_REPLACE_OBJECTS'] | Should -Be '1'
       $c.Env['GIT_ATTR_SOURCE'] | Should -Be '4b825dc642cb6eb9a060e54bf8d69288fbee4904'
     }
     Remove-Item Env:GIT_DIR, Env:GIT_SSH_COMMAND

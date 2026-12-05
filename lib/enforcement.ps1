@@ -208,7 +208,9 @@ function Get-EnfSandboxPaths([System.Collections.IDictionary]$Config) {
     @('objects/**', 'refs/**', 'logs/**', 'worktrees/**', 'packed-refs*' | ForEach-Object { "$w/*/.git/$_" })
   # C1: the main clone's git data and checkout. The .git entry itself (a `gitdir:` file in its place would redirect host git),
   # commondir, HEAD, objects/info (alternates) and shallow. objects/** stays writable: worktree commits write the common objects.
-  $denyWrite = @('config', 'hooks/**', 'info/**', 'modules/**', 'worktrees/*/config.worktree', 'worktrees/*/gitdir', 'worktrees/*/commondir',
+  # refs/replace/**: replace refs swap objects for any git that honours them (host git sets GIT_NO_REPLACE_OBJECTS, and prepare
+  # deletes any it finds, since packed-refs stays writable).
+  $denyWrite = @('config', 'hooks/**', 'info/**', 'modules/**', 'refs/replace/**', 'worktrees/*/config.worktree', 'worktrees/*/gitdir', 'worktrees/*/commondir',
       'commondir', 'HEAD', 'objects/info/**', 'shallow' | ForEach-Object { "$w/*/.git/$_" }) + @("$w/*/.git", "$w/**/.wt/*/.git") +
     @(Get-EnfCloneRootDeny $w) +
     @(@($plat.SandboxDenyWritePaths) + @($defaults.ExtraSandboxDenyPaths) | ForEach-Object { Resolve-EnfSandboxPath $_ }) +

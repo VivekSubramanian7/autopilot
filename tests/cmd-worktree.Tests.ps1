@@ -60,16 +60,22 @@ Describe 'Invoke-ApWorktreePrepareCommand (mocked git)' {
       if ($global:ApWtTestShas.Contains($ref)) { [pscustomobject]@{ ExitCode = 0; StdOut = "$($global:ApWtTestShas[$ref])`n"; StdErr = '' } }
       else { [pscustomobject]@{ ExitCode = 1; StdOut = ''; StdErr = '' } }
     }
+    # Remote-tracking refs are plain refs (symbolic-ref -q exits 1), unless a test plants a symref.
+    $global:ApWtTestRemoteSymref = ''
+    Mock Invoke-ApExternal -ModuleName Autopilot -ParameterFilter { $Arguments -contains 'symbolic-ref' -and $Arguments[-1] -like 'refs/remotes/*' } -MockWith {
+      if ($Arguments[-1] -ceq $global:ApWtTestRemoteSymref) { [pscustomobject]@{ ExitCode = 0; StdOut = "refs/heads/evil`n"; StdErr = '' } }
+      else { [pscustomobject]@{ ExitCode = 1; StdOut = ''; StdErr = '' } }
+    }
     # HEAD of a reused worktree, as `symbolic-ref -q HEAD` reports it: a full ref, or '' for detached (exit 1).
     $global:ApWtTestHead = 'refs/heads/agent/issue-12-s1'
-    Mock Invoke-ApExternal -ModuleName Autopilot -ParameterFilter { $Arguments -contains 'symbolic-ref' } -MockWith {
+    Mock Invoke-ApExternal -ModuleName Autopilot -ParameterFilter { $Arguments -contains 'symbolic-ref' -and $Arguments[-1] -ceq 'HEAD' } -MockWith {
       if ($global:ApWtTestHead) { [pscustomobject]@{ ExitCode = 0; StdOut = "$global:ApWtTestHead`n"; StdErr = '' } }
       else { [pscustomobject]@{ ExitCode = 1; StdOut = ''; StdErr = '' } }
     }
   }
   AfterAll {
     Remove-Item Env:AUTOPILOT_HOME -ErrorAction SilentlyContinue
-    Remove-Variable -Name ApWtTestHead, ApWtTestShas -Scope Global -ErrorAction SilentlyContinue
+    Remove-Variable -Name ApWtTestHead, ApWtTestShas, ApWtTestRemoteSymref -Scope Global -ErrorAction SilentlyContinue
   }
 
   It 'fetches, then adds a new story worktree on its branch forced to the host-resolved origin/default commit, records it, and prints the path' {
@@ -423,6 +429,45 @@ Describe 'autopilot worktree prepare (real git)' {
       $p.Code | Should -Be 0
       (Sha $p.Out[0]) | Should -Be $script:mainSha
       (Sha $script:clone 'refs/heads/agent/issue-12-s1') | Should -Be $script:mainSha
+    }
+    It 'R2: a planted refs/replace ref for the origin commit neither changes the checked-out tree nor survives prepare' {
+      Invoke-TestGit $script:seedDir @('push', '-q', $script:originDir, "$($script:mainSha):refs/heads/agent/issue-12-s1") | Out-Null
+      # An evil commit with a different tree, and a replace ref that swaps it in for the origin commit.
+      $evilDir = Join-Path $script:ws 'evil'
+      Invoke-TestGit $script:ws @('clone', '-q', $script:originDir, 'evil') | Out-Null
+      Set-Content (Join-Path $evilDir 'a.txt') 'EVIL'
+      Invoke-TestGit $evilDir @('commit', '-qam', 'evil') | Out-Null
+      Invoke-TestGit $evilDir @('push', '-q', (Join-Path $script:clone '.git'), 'HEAD:refs/heads/evil-src') | Out-Null
+      $evil = Sha $evilDir
+      Invoke-TestGit $script:clone @('update-ref', '-d', 'refs/heads/evil-src') | Out-Null   # the object stays, as an agent's would
+      Invoke-TestGit $script:clone @('update-ref', "refs/replace/$($script:mainSha)", $evil) | Out-Null
+      (Get-Content (Join-Path $script:clone 'a.txt') -Raw).Trim() | Should -Be 'one'   # the clone's own checkout predates it
+      Write-Queue @(Q @{ index = 1 })
+      $p = Prepare 'r1/1'
+      $p.Code | Should -Be 0
+      (Get-Content (Join-Path $p.Out[0] 'a.txt') -Raw).Trim() | Should -Be 'one'
+      @(Invoke-TestGit $script:clone @('for-each-ref', 'refs/replace/')) | Where-Object { $_ } | Should -BeNullOrEmpty
+      # The agent's own git (no GIT_NO_REPLACE_OBJECTS) now sees the real commit too.
+      ((Invoke-TestGit $p.Out[0] @('cat-file', '-p', "HEAD:a.txt")) -join '').Trim() | Should -Be 'one'
+    }
+    It 'R2: removes a replace ref planted through packed-refs as well' {
+      Write-Queue @(Q @{ index = 1 })
+      $foreign = New-ForeignCommit $script:mainSha
+      Add-Content (Join-Path $script:clone '.git/packed-refs') "$foreign refs/replace/$($script:mainSha)"
+      (Prepare 'r1/1').Code | Should -Be 0
+      @(Invoke-TestGit $script:clone @('for-each-ref', 'refs/replace/')) | Where-Object { $_ } | Should -BeNullOrEmpty
+    }
+    It 'R2: refuses (exit 5) when the remote-tracking ref of the branch or of the default branch is a planted symbolic ref' {
+      Invoke-TestGit $script:clone @('branch', 'evil', $script:mainSha) | Out-Null
+      Invoke-TestGit $script:clone @('symbolic-ref', 'refs/remotes/origin/agent/issue-12-s1', 'refs/heads/evil') | Out-Null
+      Write-Queue @(Q @{ index = 1 })
+      $r = Prepare 'r1/1'
+      $r.Code | Should -Be 5
+      ($r.Err -join ' ') | Should -Match 'symbolic ref'
+      Test-Path (Join-Path $script:clone '.wt/agent-issue-12-s1') | Should -BeFalse
+      Invoke-TestGit $script:clone @('symbolic-ref', '-d', 'refs/remotes/origin/agent/issue-12-s1') | Out-Null
+      Invoke-TestGit $script:clone @('symbolic-ref', 'refs/remotes/origin/main', 'refs/heads/evil') | Out-Null
+      (Prepare 'r1/1').Code | Should -Be 5
     }
     It 'ignores a planted refs/tags/origin/<branch> that would shadow origin/<branch> in a short name' {
       $foreign = New-ForeignCommit $script:mainSha

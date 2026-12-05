@@ -46,6 +46,25 @@ function Get-WtBranchBase([string]$Clone, [string]$Branch, [string]$Default, [sw
   $sha
 }
 
+# Replace refs (refs/replace/<sha>) make git read another object in place of <sha>. Host git ignores them
+# (GIT_NO_REPLACE_OBJECTS in Get-ApGitHardEnv), but the agent's own git in the sandbox would honour one planted in the shared
+# clone (packed-refs is sandbox-writable, so the denyWrite on refs/replace/** is not enough). Prepare deletes them all.
+function Remove-WtReplaceRefs([string]$Clone) {
+  $r = Invoke-WtGit ((Get-ApCloneGit $Clone) + @('for-each-ref', '--format=%(refname)', 'refs/replace/'))
+  foreach ($ref in @(([string]$r.StdOut) -split "`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ })) {
+    [void](Invoke-WtGit ((Get-ApCloneGit $Clone) + @('update-ref', '-d', $ref)))
+    Write-Warning (Protect-ApText "autopilot worktree: removed the replace ref $ref from $Clone (replace refs are never honoured).")
+  }
+}
+
+# A remote-tracking ref must be a plain ref the fetch wrote. A symbolic ref planted at refs/remotes/origin/<name> (refs/** is
+# sandbox-writable) would make the fetch write through it and could make prepare resolve another branch. Returns $true when
+# it is a symref (refused). origin/HEAD is git's own symref and is never asked about.
+function Test-WtRemoteSymref([string]$Clone, [string]$Name) {
+  $r = Invoke-WtHostGit ((Get-ApCloneGit $Clone) + @('symbolic-ref', '-q', "refs/remotes/origin/$Name"))
+  $r.ExitCode -eq 0
+}
+
 function Get-WtDefaultBase([string]$Clone, [string]$Default) {
   $sha = Resolve-WtSha $Clone "refs/remotes/origin/$Default"
   if (-not $sha) { throw (New-ApError -Id 'ApWorktreeError' -Message "Cannot resolve origin/$Default after the fetch.") }
@@ -92,6 +111,15 @@ function Invoke-ApWorktreePrepareCommand {
     }
 
     [void](Invoke-WtGit ((Get-ApCloneGit $clone) + @('fetch', '--prune')))
+    Remove-WtReplaceRefs $clone
+    if ($mode -ne 'fork') {
+      foreach ($name in @($default) + @(if ($mode -eq 'branch') { $branch })) {
+        if ($name -and $name -cne 'HEAD' -and (Test-WtRemoteSymref $clone $name)) {
+          Write-Error (Protect-ApText "autopilot worktree: refs/remotes/origin/$name is a symbolic ref, which git never makes there; refusing to use it.") -ErrorAction Continue
+          return 5
+        }
+      }
+    }
     if (Test-Path -LiteralPath $path) {
       # Host git never reads the worktree's own .git (the sandbox can write it): the admin dir comes from the clone's back-pointer.
       $admin = Get-WtAdminDir $clone $path

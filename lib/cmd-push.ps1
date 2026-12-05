@@ -124,7 +124,9 @@ function Invoke-ApPushCommand {
 
     # HEAD must build on the commit `autopilot worktree prepare` left this item at (recorded in the run folder, which the
     # sandbox cannot write). An agent can move branch refs in the shared clone; a branch moved to an unrelated commit, or
-    # rewritten below that base, is refused.
+    # rewritten below that base, is refused. Residual: commits stacked ON TOP of the base are not caught, e.g. by a background
+    # shell an earlier worker of the same run left running, or another lane once parallel_lanes > 1, committing into this
+    # item's worktree between prepare and push.
     $base = Get-PushPreparedBase $runId $index $(if ($full.Kind -in 'story', 'pr') { $branch } else { '' })
     $anc0 = Invoke-PushGit $hard @('merge-base', '--is-ancestor', $base, 'HEAD')
     if ($anc0.ExitCode -eq 1) { throw (New-PushRefusal "HEAD does not contain $base, the commit autopilot worktree prepare started this item from; refusing to push.") }

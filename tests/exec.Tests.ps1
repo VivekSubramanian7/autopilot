@@ -70,6 +70,12 @@ Describe 'C1: the host git hardening pins' {
     @($pairs | Where-Object { $_[0] -ceq 'core.askPass' } | ForEach-Object { $_[1] }) | Should -Be @('')
     (Get-ApHardHostEnv)['GIT_CONFIG_NOSYSTEM'] | Should -Be '1'
   }
+  It 'sets GIT_NO_REPLACE_OBJECTS=1 for every hardened host git, and the worktree env keeps it' {
+    (Get-ApGitHardEnv)['GIT_NO_REPLACE_OBJECTS'] | Should -Be '1'
+    (Get-ApHardHostEnv)['GIT_NO_REPLACE_OBJECTS'] | Should -Be '1'
+    (& (Get-Module Autopilot) { Get-WtHardEnv })['GIT_NO_REPLACE_OBJECTS'] | Should -Be '1'
+    (& (Get-Module Autopilot) { Get-PushGitEnv })['GIT_NO_REPLACE_OBJECTS'] | Should -Be '1'
+  }
   It 'beats a hostile user config: only gh''s credential helper runs and no askpass remains (real git, a fake gh)' -Skip:($IsWindows) {
     $root = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
     $home_ = Join-Path $root 'home'

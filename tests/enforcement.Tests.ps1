@@ -297,6 +297,13 @@ Describe 'the agent-shell sandbox' {
     }
     $fs.allowWrite | Should -Contain "$w/*/.git/objects/**"
   }
+  It 'denies writes to refs/replace/** in the sandbox and through the Edit tool, while the rest of refs/** stays writable' {
+    $w = Real $Ws
+    $fs = (Get-ApAgentShellSandboxSettings -Config (SbCfg)).filesystem
+    $fs.denyWrite | Should -Contain "$w/*/.git/refs/replace/**"
+    $fs.allowWrite | Should -Contain "$w/*/.git/refs/**"
+    Get-ApDenyRules -Config (SbCfg) | Should -Contain "Edit(/$w/*/.git/refs/replace/**)"
+  }
   It 'C1: the Edit tool rules mirror every new deny path' {
     $w = Real $Ws
     $rules = Get-ApDenyRules -Config (SbCfg)

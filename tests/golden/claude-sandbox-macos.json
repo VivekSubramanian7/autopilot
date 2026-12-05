@@ -34,6 +34,7 @@
       "<W>/*/.git/hooks/**",
       "<W>/*/.git/info/**",
       "<W>/*/.git/modules/**",
+      "<W>/*/.git/refs/replace/**",
       "<W>/*/.git/worktrees/*/config.worktree",
       "<W>/*/.git/worktrees/*/gitdir",
       "<W>/*/.git/worktrees/*/commondir",
