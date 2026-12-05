@@ -19,6 +19,14 @@ Describe 'Invoke-ApExternalStreaming' {
     $out | Should -Contain 'to-out'
     (Get-Content -LiteralPath $script:log) | Should -Contain 'to-err'
   }
+  It 'calls -OnStarted with the process id once the process has started' {
+    $script:seen = @()
+    $r = Invoke-ApExternalStreaming -Name 'sh' -Arguments @('-c', 'echo $$') -Timeout ([timespan]::FromSeconds(30)) -LogPath $script:log `
+      -OnStarted { param($ProcessId) $script:seen += $ProcessId } 6>$null
+    $r.ExitCode | Should -Be 0
+    $script:seen.Count | Should -Be 1
+    $script:seen[0] | Should -Be ([int](Get-Content -LiteralPath $script:log | Select-Object -First 1))
+  }
   It 'kills the process on timeout and returns 124' {
     $sw = [Diagnostics.Stopwatch]::StartNew()
     $r = Invoke-ApExternalStreaming -Name 'pwsh' -Arguments @('-NoProfile', '-Command', 'Start-Sleep 5') `

@@ -281,3 +281,49 @@ function Test-ApPlatformConfig {
   }
   $findings.ToArray()
 }
+
+# ---- headless Claude (Task 14A) ----
+
+# The extra environment of a headless Claude process. With the setup-token fallback (spike M1) the token comes from the
+# login Keychain; it is returned to the caller only, never logged or written anywhere. Without it the Keychain login is used as is.
+function Get-ApClaudeAuthEnv {
+  [CmdletBinding()]
+  [OutputType([hashtable])]
+  param()
+  if (-not (Get-ApPlatformDefaults).UseSetupToken) { return @{} }
+  # Not Invoke-ApInteractive: the token is the output, and launchd gives no terminal.
+  $r = Invoke-ApExternal -Name 'security' -Arguments @('find-generic-password', '-a', [Environment]::UserName, '-s', 'dev.autopilot.claude-token', '-w')
+  $token = if ($r.ExitCode -eq 0) { ([string]$r.StdOut).Trim() } else { '' }
+  if (-not $token) { throw (New-ApError -Id 'ApAuthError' -Message 'no Claude token in the Keychain; run `autopilot setup` (step 5)') }
+  @{ CLAUDE_CODE_OAUTH_TOKEN = $token }
+}
+
+# The command prefix that makes the wrapped command lead a new process group (its pgid is its own pid), so
+# Stop-ApProcessGroup can reap the background processes it leaves behind. perl execs the command in place: same pid, no shell.
+function Get-ApProcessGroupWrapper {
+  [CmdletBinding()]
+  [OutputType([string[]])]
+  param()
+  [string[]]@('/usr/bin/perl', '-e', 'setpgrp(0,0); exec @ARGV or die', '--')   # spike: M1
+}
+
+# Sends TERM to process group Id, waits up to Grace for it to go, then sends KILL. A group that is already gone is fine.
+function Stop-ApProcessGroup {
+  [CmdletBinding()]
+  param([Parameter(Mandatory)][ValidateRange(2, [int]::MaxValue)][int]$Id, [TimeSpan]$Grace = [TimeSpan]::FromSeconds(5))
+  $group = "-$Id"
+  $send = {
+    param([string]$Signal)
+    $r = Invoke-ApExternal -Name '/bin/kill' -Arguments @('-s', $Signal, '--', $group)
+    if ($r.ExitCode -ne 0 -and $r.StdErr -notmatch 'No such process') {
+      Write-Warning (Protect-ApText "kill -s $Signal -- ${group}: $($r.StdErr.Trim())")
+    }
+  }
+  & $send 'TERM'
+  $until = [DateTime]::UtcNow + $Grace
+  do {
+    if ((Invoke-ApExternal -Name '/bin/kill' -Arguments @('-0', '--', $group)).ExitCode -ne 0) { return }
+    Start-Sleep -Milliseconds 100
+  } while ([DateTime]::UtcNow -lt $until)
+  & $send 'KILL'
+}

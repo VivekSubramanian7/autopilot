@@ -93,6 +93,7 @@ function Invoke-ApInteractive {
 # Runs a program, tees every stdout and stderr line (redacted) to LogPath and the console, and enforces a timeout. On timeout it
 # kills the whole process tree and returns ExitCode 124. With -TailLines nothing is printed live; the last TailLines lines are
 # printed at the end. Single-threaded: it polls the two line readers, so no event handlers run outside the runspace.
+# -OnStarted runs once, right after the start, with the process id (Task 14A: the caller kills the process group later).
 function Invoke-ApExternalStreaming {
   [CmdletBinding()]
   param(
@@ -102,7 +103,8 @@ function Invoke-ApExternalStreaming {
     [hashtable]$Environment,
     [Parameter(Mandatory)][timespan]$Timeout,
     [Parameter(Mandatory)][string]$LogPath,
-    [int]$TailLines
+    [int]$TailLines,
+    [scriptblock]$OnStarted
   )
   $logDir = Split-Path -Parent ([IO.Path]::GetFullPath($LogPath))
   if ($logDir) { [void](New-Item -ItemType Directory -Path $logDir -Force) }
@@ -115,6 +117,7 @@ function Invoke-ApExternalStreaming {
   $timedOut = $false
   try {
     [void]$p.Start()
+    if ($OnStarted) { & $OnStarted $p.Id }
     $p.StandardInput.Close()
     $deadline = [DateTime]::UtcNow + $Timeout
     $readers = @($p.StandardOutput, $p.StandardError)

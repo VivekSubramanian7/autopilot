@@ -134,6 +134,17 @@ function Invoke-ApCli {
     Write-Error 'autopilot apply: usage: autopilot apply [--yes]' -ErrorAction Continue
     return 1
   }
+  if ($Command -eq 'run') {
+    if ($Arguments.Count -eq 0) { return Invoke-ApRun }
+    if ($Arguments.Count -eq 1 -and $Arguments[0] -ceq '--force') { return Invoke-ApRun -Force }
+    Write-Error 'autopilot run: usage: autopilot run [--force]' -ErrorAction Continue
+    return 1
+  }
+  if ($Command -eq 'resume') {
+    if ($Arguments.Count -eq 0) { return Invoke-ApResume }
+    Write-Error 'autopilot resume: usage: autopilot resume' -ErrorAction Continue
+    return 1
+  }
   if ($Command -eq 'state') { return Invoke-ApStateCommand -Arguments $Arguments }
   if ($Command -eq 'queue') { return Invoke-ApCliQueue -Arguments $Arguments }
   if ($Command -eq 'plan') { return Invoke-ApCliPlan -Arguments $Arguments }

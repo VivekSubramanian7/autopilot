@@ -267,12 +267,10 @@ function Merge-ApplyStateDelta([System.Collections.IDictionary]$State, $Delta) {
 
 function Test-ApplyStateDeltaEmpty($Delta) { -not ($Delta.LogIssues.Count -or $Delta.AgentFiles.Count -or $Delta.Set.Count) }
 
-# Re-reads the state and saves it with the delta merged in. Returns $false (after printing why) when that fails.
+# Re-reads the state and saves it with the delta merged in, under the state lock (Update-ApState). Returns $false (after printing why) when that fails.
 function Save-ApplyStateDelta($Delta) {
   try {
-    $fresh = Read-ApState
-    Merge-ApplyStateDelta $fresh $Delta
-    Save-ApState -State $fresh
+    [void](Update-ApState -Mutate { param($State) Merge-ApplyStateDelta $State $Delta })
     $true
   } catch {
     Write-Error -Message (Protect-ApText "autopilot apply: saving the state failed: $($_.Exception.Message)") -ErrorAction Continue

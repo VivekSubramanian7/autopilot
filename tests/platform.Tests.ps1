@@ -37,8 +37,8 @@ Describe 'autopilot.ps1 argument passing' {
     $out | Should -Match 'arguments: run 12 -- echo -v hi -c'
   }
   It 'does not bind -c to -Command' {
-    $out = & pwsh -NoProfile -File $script:ap run --dry-run -c x | Out-String
-    $out | Should -Match "'run'"
+    $out = & pwsh -NoProfile -File $script:ap map --dry-run -c x | Out-String
+    $out | Should -Match "'map'"
     $out | Should -Match 'arguments: --dry-run -c x'
   }
 }

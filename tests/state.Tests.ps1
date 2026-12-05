@@ -47,3 +47,84 @@ Describe 'Read-ApState and Save-ApState' {
     { Read-ApState } | Should -Throw -ErrorId 'ApStateError'
   }
 }
+
+Describe 'Read-ApState run fields (Task 14A)' {
+  BeforeEach { $env:AUTOPILOT_HOME = Join-Path $TestDrive ([guid]::NewGuid().ToString('N')) }
+  AfterAll { Remove-Item Env:AUTOPILOT_HOME -ErrorAction SilentlyContinue }
+  It 'defaults paused false, consecutiveFailures 0, pausedAt and lastRun empty' {
+    $s = Read-ApState
+    $s.paused | Should -BeFalse
+    $s.consecutiveFailures | Should -Be 0
+    $s.Keys | Should -Contain 'pausedAt'
+    $s.Keys | Should -Contain 'lastRun'
+    $s.pausedAt | Should -BeNullOrEmpty
+    $s.lastRun | Should -BeNullOrEmpty
+  }
+}
+
+Describe 'Update-ApState (controller ruling 3)' {
+  BeforeEach {
+    $env:AUTOPILOT_HOME = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+    $script:lock = Join-Path $env:AUTOPILOT_HOME 'state.lock'
+  }
+  AfterAll { Remove-Item Env:AUTOPILOT_HOME -ErrorAction SilentlyContinue }
+
+  It 're-reads the state, applies the mutation, saves it and releases the lock' {
+    Save-ApState -State (Read-ApState)
+    $s = Read-ApState; $s.useCurrentAccount = $true; Save-ApState -State $s   # written by someone else after our read
+    Update-ApState -Mutate { param($State) $State['consecutiveFailures'] = 2 } | Out-Null
+    $r = Read-ApState
+    $r.consecutiveFailures | Should -Be 2
+    $r.useCurrentAccount | Should -BeTrue
+    Test-Path -LiteralPath $script:lock | Should -BeFalse
+  }
+  It 'releases the lock when the mutation throws, and saves nothing' {
+    { Update-ApState -Mutate { param($State) $State['paused'] = $true; throw 'boom' } } | Should -Throw '*boom*'
+    Test-Path -LiteralPath $script:lock | Should -BeFalse
+    (Read-ApState).paused | Should -BeFalse
+  }
+  It 'replaces a lock older than 30 seconds' {
+    New-Item -ItemType Directory -Path $env:AUTOPILOT_HOME | Out-Null
+    $old = [DateTimeOffset]::UtcNow.AddSeconds(-45).ToString('o')
+    Set-Content -LiteralPath $script:lock -Value "{`"runId`":`"state`",`"startedAt`":`"$old`",`"pid`":1}"
+    Update-ApState -Mutate { param($State) $State['consecutiveFailures'] = 1 } | Out-Null
+    (Read-ApState).consecutiveFailures | Should -Be 1
+    Test-Path -LiteralPath $script:lock | Should -BeFalse
+    @(Get-ChildItem $env:AUTOPILOT_HOME -Force -Filter 'state.lock.stale-*').Count | Should -Be 0
+  }
+  It 'gives up with ApStateError while a fresh lock is held, leaving that lock alone' {
+    New-Item -ItemType Directory -Path $env:AUTOPILOT_HOME | Out-Null
+    $now = [DateTimeOffset]::UtcNow.ToString('o')
+    Set-Content -LiteralPath $script:lock -Value "{`"runId`":`"state`",`"startedAt`":`"$now`",`"pid`":1}"
+    InModuleScope Autopilot { $script:ApStateLockWait = [timespan]::FromMilliseconds(300) }
+    try { { Update-ApState -Mutate { param($State) $State['paused'] = $true } } | Should -Throw -ErrorId 'ApStateError' }
+    finally { InModuleScope Autopilot { $script:ApStateLockWait = [timespan]::FromSeconds(5) } }
+    Test-Path -LiteralPath $script:lock | Should -BeTrue
+    (Read-ApState).paused | Should -BeFalse
+  }
+  It 'two concurrent writers both land (thread jobs)' {
+    Save-ApState -State (Read-ApState)
+    $module = (Resolve-Path "$PSScriptRoot/../Autopilot.psd1").Path
+    $work = {
+      param($Module, $Key)
+      Import-Module $Module -Force
+      foreach ($i in 1..5) {
+        Update-ApState -Mutate {
+          param($State)
+          if ($State['lastAudit'] -isnot [System.Collections.IDictionary]) { $State['lastAudit'] = @{} }
+          $n = [int]$State['consecutiveFailures']
+          Start-Sleep -Milliseconds 30   # widen the read-modify-write window: without the lock, updates get lost
+          $State['consecutiveFailures'] = $n + 1
+          $State['lastAudit']["$Key/$i"] = 'x'
+        }.GetNewClosure() | Out-Null
+      }
+    }
+    $jobs = @('a', 'b' | ForEach-Object { Start-ThreadJob -ScriptBlock $work -ArgumentList $module, $_ })
+    $jobs | Wait-Job -Timeout 60 | Out-Null
+    $jobs | Receive-Job -ErrorAction Stop | Out-Null
+    $jobs | Remove-Job -Force
+    $s = Read-ApState
+    $s.consecutiveFailures | Should -Be 10
+    $s.lastAudit.Count | Should -Be 10
+  }
+}
