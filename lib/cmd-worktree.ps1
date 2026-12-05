@@ -17,11 +17,11 @@ function Invoke-WtGit([string[]]$GitArgs, [string]$AttrSource) {
   $r
 }
 
-# The commit a ref names, resolved by the host on the clone (the empty tree when git gives nothing, e.g. under a mock: no attributes at all).
+# The commit a ref names, resolved by the host on the clone ('' when git gives nothing, e.g. under a mock; Get-WtHardEnv then uses the empty tree: no attributes at all).
 function Resolve-WtSha([string]$Clone, [string]$Ref) {
   $r = Invoke-WtHostGit ((Get-ApCloneGit $Clone) + @('rev-parse', '--verify', '--quiet', "$Ref^{commit}"))
   $sha = ([string]$r.StdOut).Trim()
-  if ($r.ExitCode -eq 0 -and $sha -cmatch '^[0-9a-f]{40,64}$') { $sha } else { $script:WtEmptyTree }
+  if ($r.ExitCode -eq 0 -and $sha -cmatch '^[0-9a-f]{40,64}$') { $sha } else { '' }
 }
 
 function Test-WtRef([string]$Clone, [string]$Ref) {
@@ -101,7 +101,8 @@ function Invoke-ApWorktreePrepareCommand {
       switch ($mode) {
         'fork' {
           [void](Invoke-WtGit ((Get-ApCloneGit $clone) + @('fetch', 'origin', "pull/$($full.Number)/head")))
-          [void](Invoke-WtGit ((Get-ApCloneGit $clone) + @('worktree', 'add', '--detach', $path, 'FETCH_HEAD')) -AttrSource (Resolve-WtSha $clone 'FETCH_HEAD'))
+          $fh = Resolve-WtSha $clone 'FETCH_HEAD'   # FETCH_HEAD is per clone: resolve once, use for both
+          [void](Invoke-WtGit ((Get-ApCloneGit $clone) + @('worktree', 'add', '--detach', $path, $(if ($fh -cmatch '^[0-9a-f]{40,64}$') { $fh } else { 'FETCH_HEAD' }))) -AttrSource $fh)
         }
         'detached' { [void](Invoke-WtGit ((Get-ApCloneGit $clone) + @('worktree', 'add', '--detach', $path, "origin/$default")) -AttrSource (Resolve-WtSha $clone "origin/$default")) }
         default {

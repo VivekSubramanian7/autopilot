@@ -15,12 +15,16 @@ This is a draft for you to correct. Edit anything here before you merge, and edi
 
 # Host git for the map flow: the hardened clean environment, plus no attributes from the worktree (GIT_ATTR_SOURCE) and no
 # global attributes file. Returns the result; Invoke-MapGit throws on a non-zero exit.
-function Invoke-MapGitRaw([string[]]$GitArgs) {
-  Invoke-ApExternal -Name 'git' -Arguments $GitArgs -Environment (Get-WtHardEnv) -CleanEnvironment
+# -AttrSource: the host-resolved commit whose attributes govern add, write-tree and diff-tree (default: none at all).
+# -UserConfig: keep the owner's global git config (commit-tree and update-ref need user.name and user.email; neither reads attributes).
+function Invoke-MapGitRaw([string[]]$GitArgs, [string]$AttrSource, [switch]$UserConfig) {
+  $e = Get-WtHardEnv $AttrSource
+  if ($UserConfig) { [void]$e.Remove('GIT_CONFIG_GLOBAL') }
+  Invoke-ApExternal -Name 'git' -Arguments $GitArgs -Environment $e -CleanEnvironment
 }
 
-function Invoke-MapGit([string[]]$GitArgs) {
-  $r = Invoke-MapGitRaw $GitArgs
+function Invoke-MapGit([string[]]$GitArgs, [string]$AttrSource, [switch]$UserConfig) {
+  $r = Invoke-MapGitRaw $GitArgs -AttrSource $AttrSource -UserConfig:$UserConfig
   if ($r.ExitCode -ne 0) { throw (New-ApError -Id 'ApExternalError' -Message (Protect-ApText "git $($GitArgs -join ' ') exited $($r.ExitCode): $(([string]$r.StdErr).Trim())")) }
   $r
 }
@@ -52,8 +56,8 @@ function New-MapTree([string[]]$Hard, [string]$Base, [string]$Branch) {
   if ($head -cne $Base -or $ref -cne "refs/heads/$Branch") {
     return @{ Tree = $null; Errors = @("The mapper moved HEAD or committed; it must only write files (HEAD is $head on '$ref').") }
   }
-  [void](Invoke-MapGit ($Hard + @('add', '-A')))
-  $tree = ([string](Invoke-MapGit ($Hard + @('write-tree'))).StdOut).Trim()
+  [void](Invoke-MapGit ($Hard + @('add', '-A')) -AttrSource $Base)
+  $tree = ([string](Invoke-MapGit ($Hard + @('write-tree')) -AttrSource $Base).StdOut).Trim()
   if ($tree -cnotmatch '^[0-9a-f]{40}([0-9a-f]{24})?$') { throw (New-ApError -Id 'ApExternalError' -Message "git write-tree returned '$tree'.") }
   @{ Tree = $tree; Errors = @() }
 }
@@ -66,7 +70,7 @@ function Test-MapTree([string[]]$Hard, [string]$Base, [string]$Tree, $RepoConfig
   $cardsDir = ([string]$RepoConfig['knowledge']['cards_dir']).TrimEnd('/')
 
   # --raw -z: ':<old mode> <new mode> <old sha> <new sha> <status>' then the path, NUL-separated (no name can spoof it).
-  $raw = Split-MapZ (Invoke-MapGit ($Hard + @('diff-tree', '-r', '--raw', '-z', '--no-renames', '--ignore-submodules=none', '--no-abbrev', $Base, $Tree, '--'))).StdOut
+  $raw = Split-MapZ (Invoke-MapGit ($Hard + @('diff-tree', '-r', '--raw', '-z', '--no-renames', '--ignore-submodules=none', '--no-abbrev', $Base, $Tree, '--')) -AttrSource $Base).StdOut
   $changed = [System.Collections.Generic.List[hashtable]]::new()
   for ($i = 0; $i -lt $raw.Count - 1; $i++) {
     if (-not $raw[$i].StartsWith(':')) { continue }
@@ -208,7 +212,7 @@ function Invoke-ApMap {
 
     # The commit is built from the verified tree id alone, with the base as its only parent; HEAD and the index play no part.
     $msg = "docs: knowledge layer (autopilot map)`n`nAutopilot-Run: map-$stamp`n"
-    $sha = ([string](Invoke-MapGit ($hard + @('commit-tree', $tree, '-p', $base, '-m', $msg.TrimEnd()))).StdOut).Trim()
+    $sha = ([string](Invoke-MapGit ($hard + @('commit-tree', $tree, '-p', $base, '-m', $msg.TrimEnd())) -UserConfig).StdOut).Trim()
     $check = ([string](Invoke-MapGit ($hard + @('rev-parse', '--verify', "$sha^{tree}"))).StdOut).Trim()
     if ($sha -cnotmatch '^[0-9a-f]{40}([0-9a-f]{24})?$' -or $check -cne $tree) { throw (New-ApError -Id 'ApExternalError' -Message "git commit-tree returned '$sha', which does not hold the verified tree.") }
     # Push that commit to a new branch with the push command's fixed settings; never forced (the branch must not exist on origin).
@@ -218,7 +222,7 @@ function Invoke-ApMap {
     [void](Invoke-MapGit ($push + @('push', '--no-verify', '--no-recurse-submodules', '--porcelain', 'origin', "${sha}:refs/heads/$($pick.Branch)")))
     $made = $null   # pushed: from here a failure is a gh one
     # The local branch follows, for inspection only; a failure here changes nothing that was pushed.
-    [void](Invoke-MapGitRaw ($hard + @('update-ref', "refs/heads/$($pick.Branch)", $sha, $base)))
+    [void](Invoke-MapGitRaw ($hard + @('update-ref', "refs/heads/$($pick.Branch)", $sha, $base)) -UserConfig)
     Write-Host "autopilot map: pushed $($pick.Branch) ($sha)."
 
     $me = ([string](Invoke-HcGhChecked @('api', 'user', '--jq', '.login')).StdOut).Trim()

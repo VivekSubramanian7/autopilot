@@ -122,6 +122,21 @@ Describe 'Invoke-ApMap' {
     @(G $script:wt show --name-only '--format=' HEAD) | Sort-Object | Should -Be @('CLAUDE.md', 'docs/features/billing.md', 'features.yaml')
   }
 
+  It 'commit-tree and update-ref keep the owner config (no GIT_CONFIG_GLOBAL=/dev/null); add, write-tree and diff-tree take attributes from the resolved base commit' {
+    (Map).Code | Should -Be 0
+    $base = (G $script:wt rev-parse 'HEAD^') | Select-Object -First 1
+    foreach ($verb in 'commit-tree', 'update-ref') {
+      Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 1 -Exactly -ParameterFilter {
+        $Name -eq 'git' -and $Arguments -contains $verb -and -not $Environment.ContainsKey('GIT_CONFIG_GLOBAL')
+      }
+    }
+    foreach ($verb in '-A', 'write-tree', 'diff-tree') {   # -A: the `add -A` call (not `worktree add`)
+      Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 1 -Exactly -ParameterFilter {
+        $Name -eq 'git' -and $Arguments -contains $verb -and $Environment['GIT_ATTR_SOURCE'] -ceq $base -and $Environment['GIT_CONFIG_GLOBAL'] -eq '/dev/null' -and
+          @($Environment.Keys | Where-Object { $_ -like 'GIT_CONFIG_VALUE_*' -and $Environment[$_] -eq '/dev/null' -and $Environment[($_ -replace 'VALUE', 'KEY')] -eq 'core.attributesFile' }).Count -eq 1
+      }
+    }
+  }
   It 'the claude call uses --model opus by default, the headless args, the process-group wrapper and run.task_timeout' {
     (Map).Code | Should -Be 0
     Should -Invoke Invoke-ApExternalStreaming -ModuleName Autopilot -Times 1 -Exactly -ParameterFilter {

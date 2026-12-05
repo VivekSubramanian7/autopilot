@@ -221,7 +221,9 @@ function Get-WtHardEnv {
 }
 
 # The commit the host itself resolves HEAD to in a worktree (through the hardened admin-dir git), used as the attribute source
-# for status. Falls back to the empty tree when git gives nothing (the commit is then simply not found, never trusted).
+# for status. HEAD is sandbox-writable, so a worker can choose which commit's attributes govern sweep's status. No code can
+# run (no drivers exist outside the clone's config); at worst a worker hides its own changes from sweep. Accepted.
+# Falls back to the empty tree when git gives nothing (the commit is then simply not found, never trusted).
 function Get-WtHeadSha([string[]]$Hard) {
   $r = Invoke-ApExternal -Name 'git' -Arguments ([string[]]($Hard + @('rev-parse', '--verify', '-q', 'HEAD^{commit}'))) -Environment (Get-WtHardEnv) -CleanEnvironment
   $sha = ([string]$r.StdOut).Trim()
