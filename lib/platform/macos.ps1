@@ -440,3 +440,53 @@ function Invoke-ApEditFile {
   Write-Host 'Save, then quit TextEdit (⌘Q) to continue.'
   [void](Invoke-ApExternal -Name 'open' -Arguments @('-W', '-n', '-e', $Path))
 }
+
+# ---- doctor rows (Task 18) ----
+
+# The owner's short name of a file or folder (`stat -f %Su`).
+function Get-MacFileOwner([string]$Path) {
+  $r = Invoke-ApExternal -Name 'stat' -Arguments @('-f', '%Su', $Path)
+  if ($r.ExitCode -ne 0) { throw (New-ApError -Id 'ApExternalError' -Message (Protect-ApText "stat -f %Su $Path exited $($r.ExitCode): $($r.StdErr.Trim())")) }
+  ([string]$r.StdOut).Trim()
+}
+
+# The macOS rows of `autopilot doctor`, in the core row shape. Each probe is wrapped on its own, so one failing tool
+# (pmset missing, say) gives one not-OK row and the others still run.
+function Get-ApPlatformDoctorRows {
+  [CmdletBinding()]
+  param(
+    [Parameter(Mandatory)][System.Collections.IDictionary]$Config,
+    [Parameter(Mandatory)][System.Collections.IDictionary]$State
+  )
+  $hints = @{ $ApRunLabel = 'Run `autopilot apply`.'; $ApColimaLabel = 'Run `autopilot setup` (step 6).' }
+  foreach ($label in $ApRunLabel, $ApColimaLabel) {
+    Invoke-ApDoctorProbe "LaunchAgent $label is loaded" {
+      New-ApDoctorRow "LaunchAgent $label is loaded" ((Get-MacLaunchctlPrint $label).ExitCode -eq 0) $hints[$label]
+    }
+  }
+  Invoke-ApDoctorProbe 'The Mac stays on' {
+    $s = Get-ApAlwaysOnStatus
+    $fix = "Run as an admin: $($s.AdminCommand)"
+    New-ApDoctorRow 'The Mac never sleeps' ($s.SleepNever -eq $true) $fix
+    New-ApDoctorRow 'The Mac restarts after a power failure' ($s.AutoRestart -eq $true) $fix
+    New-ApDoctorRow 'Fast user switching is on' ($s.FastUserSwitching -eq $true) $fix
+  }
+  Invoke-ApDoctorProbe 'The agent user is logged in' {
+    New-ApDoctorRow 'The agent user is logged in' (Test-ApLoginSession) 'Keep `agent` logged in with fast user switching.'
+  }
+  foreach ($path in (Get-ApPaths).Toolkit, (Get-ApPlatformPaths).LauncherPath) {
+    Invoke-ApDoctorProbe "$path is owned by root" {
+      $owner = Get-MacFileOwner $path
+      New-ApDoctorRow "$path is owned by root" ($owner -ceq 'root') "It is owned by '$owner'. Run install.sh again as an admin."
+    }
+  }
+  # Review Focus 11: the agent's shell must not reach Colima's Docker socket under ~/.colima.
+  Invoke-ApDoctorProbe "The agent's shell cannot reach the Docker socket" {
+    $block = Get-ApAgentShellSandboxSettings -Config $Config
+    $colima = Resolve-EnfSandboxPath '~/.colima/**'
+    $ok = $null -ne $block -and @($block.filesystem.denyRead) -ccontains $colima -and @($block.filesystem.denyWrite) -ccontains $colima
+    New-ApDoctorRow "The agent's shell cannot reach the Docker socket" $ok $(if (-not $ok) {
+        "The agent's shell can reach the Docker socket. Set sandbox.agent_shell to auto or true, then run ``autopilot apply``."
+      })
+  }
+}

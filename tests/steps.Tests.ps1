@@ -14,6 +14,7 @@ BeforeAll {
     Mock Write-ApStepResult -ModuleName Autopilot -MockWith { }
     Mock Write-Host -ModuleName Autopilot -MockWith { }
     Mock Invoke-ApClaudeHelp -ModuleName Autopilot -MockWith { }
+    Mock Get-ApDoctorText -ModuleName Autopilot -MockWith { 'doctor says: ✗ The Docker host runs' }
     Mock Get-ApPaths -ModuleName Autopilot -MockWith { @{ Temp = $script:tmp } }
   }
 }
@@ -74,6 +75,23 @@ Describe 'Invoke-ApStep' {
     Invoke-ApStep -Step $s -ClaudeAvailable | Should -Be 'skipped-by-user'
     $script:doCalls | Should -Be 1
     Should -Invoke Invoke-ApClaudeHelp -ModuleName Autopilot -Times 1 -ParameterFilter { Test-Path -LiteralPath $ContextPath }
+  }
+  It 'puts the doctor output into the help context' {
+    $script:n = 0
+    Mock Read-ApChoice -ModuleName Autopilot -MockWith { $script:n++; if ($script:n -eq 1) { 'Ask Claude' } else { 'Skip' } }
+    Mock Invoke-ApClaudeHelp -ModuleName Autopilot -MockWith { $script:helpText = [IO.File]::ReadAllText($ContextPath) }
+    Invoke-ApStep -Step (New-TestStep @{ Do = { throw 'boom' } }) -ClaudeAvailable | Should -Be 'skipped-by-user'
+    Should -Invoke Get-ApDoctorText -ModuleName Autopilot -Times 1 -Exactly
+    $script:helpText | Should -Match '(?ms)## Doctor output\s+doctor says: ✗ The Docker host runs'
+  }
+  It 'still starts Claude help when doctor itself fails (empty doctor output)' {
+    $script:n = 0
+    Mock Read-ApChoice -ModuleName Autopilot -MockWith { $script:n++; if ($script:n -eq 1) { 'Ask Claude' } else { 'Skip' } }
+    Mock Get-ApDoctorText -ModuleName Autopilot -MockWith { throw 'doctor broke' }
+    Mock Invoke-ApClaudeHelp -ModuleName Autopilot -MockWith { $script:helpText = [IO.File]::ReadAllText($ContextPath) }
+    Invoke-ApStep -Step (New-TestStep @{ Do = { throw 'boom' } }) -ClaudeAvailable | Should -Be 'skipped-by-user'
+    Should -Invoke Invoke-ApClaudeHelp -ModuleName Autopilot -Times 1 -Exactly
+    $script:helpText | Should -Match '(?s)## Doctor output\s*$'
   }
   It 'returns to the menu when Ask Claude itself fails' {
     $script:n = 0

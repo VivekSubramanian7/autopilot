@@ -145,6 +145,11 @@ function Invoke-ApCli {
     Write-Error 'autopilot run: usage: autopilot run [--force]' -ErrorAction Continue
     return 1
   }
+  if ($Command -eq 'doctor') {
+    if ($Arguments.Count -eq 0) { return Invoke-ApDoctor }
+    Write-Error 'autopilot doctor: usage: autopilot doctor' -ErrorAction Continue
+    return 1
+  }
   if ($Command -eq 'resume') {
     if ($Arguments.Count -eq 0) { return Invoke-ApResume }
     Write-Error 'autopilot resume: usage: autopilot resume' -ErrorAction Continue

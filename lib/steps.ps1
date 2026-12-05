@@ -77,7 +77,9 @@ function Invoke-ApStep {
       elseif ($choice -eq 'Skip') { return 'skipped-by-user' }
       elseif ($choice -eq 'Ask Claude') {
         try {
-          $ctx = New-ApHelpContext -Step $Step -ErrorText $err -DoctorText ''
+          # A doctor failure never blocks help: the context then goes without the doctor output.
+          $doctor = try { Get-ApDoctorText } catch { '' }
+          $ctx = New-ApHelpContext -Step $Step -ErrorText $err -DoctorText $doctor
           Invoke-ApClaudeHelp -ContextPath $ctx
         } catch {
           Write-Host (Protect-ApText "Could not start Claude help: $($_.Exception.Message)")
