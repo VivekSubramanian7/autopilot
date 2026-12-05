@@ -62,6 +62,15 @@ Describe 'Invoke-ApExternalStreaming' {
     $lines[0] | Should -Be 'hello'
     (Resolve-Path $lines[1]).Path | Should -Be (Resolve-Path $dir).Path
   }
+  It 'Task 19A: -CleanEnvironment passes only the named variables, nothing inherited' {
+    $env:AP_INHERITED = 'leak'
+    try {
+      $r = Invoke-ApExternalStreaming -Name '/bin/sh' -Arguments @('-c', 'echo "[$AP_INHERITED][$AP_X]"') -Environment @{ AP_X = 'hello' } `
+        -CleanEnvironment -Timeout ([timespan]::FromSeconds(30)) -LogPath $script:log 6>$null
+    } finally { Remove-Item Env:AP_INHERITED -ErrorAction SilentlyContinue }
+    $r.ExitCode | Should -Be 0
+    @(Get-Content -LiteralPath $script:log)[0] | Should -Be '[][hello]'
+  }
 
   It 'times out (124) when the child exits but a grandchild keeps the pipes open' -Skip:($IsWindows) {
     $sw = [Diagnostics.Stopwatch]::StartNew()

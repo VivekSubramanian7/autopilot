@@ -116,6 +116,17 @@ function Invoke-ApCliLock([string[]]$Arguments) {
   Invoke-ApLockCommand -Action $Arguments[0]
 }
 
+function Invoke-ApCliMap([string[]]$Arguments) {
+  $usage = 'usage: autopilot map <owner/repo> [--refresh]'
+  $refresh = @($Arguments | Where-Object { $_ -ceq '--refresh' }).Count
+  $rest = @($Arguments | Where-Object { $_ -cne '--refresh' })
+  if ($refresh -gt 1 -or $rest.Count -ne 1 -or $rest[0].StartsWith('-')) {
+    Write-Error "autopilot map: $usage (got: $($Arguments -join ' '))" -ErrorAction Continue
+    return 1
+  }
+  Invoke-ApMap -Repo $rest[0] -Refresh:([bool]$refresh)
+}
+
 function Invoke-ApCli {
   [CmdletBinding()]
   param(
@@ -166,6 +177,7 @@ function Invoke-ApCli {
   if ($Command -eq 'sandbox') { return Invoke-ApCliSandbox -Arguments $Arguments }
   if ($Command -eq 'post') { return Invoke-ApCliPost -Arguments $Arguments }
   if ($Command -eq 'push') { return Invoke-ApCliWithOptions 'push' $Arguments @('item') @() { param($o) Invoke-ApPushCommand -Item $o.item } }
+  if ($Command -eq 'map') { return Invoke-ApCliMap -Arguments $Arguments }
   if ($Command -eq 'label') { return Invoke-ApLabelCommand -Arguments $Arguments }
   if ($Command -eq 'read') { return Invoke-ApReadCommand -Arguments $Arguments }
   if ($Command -eq 'merge') { return Invoke-ApCliWithOptions 'merge' $Arguments @('repo', 'pr') @() { param($o) Invoke-ApMergeCommand -Repo $o.repo -Pr $o.pr } }

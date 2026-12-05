@@ -94,6 +94,7 @@ function Invoke-ApInteractive {
 # kills the whole process tree and returns ExitCode 124. With -TailLines nothing is printed live; the last TailLines lines are
 # printed at the end. Single-threaded: it polls the two line readers, so no event handlers run outside the runspace.
 # -OnStarted runs once, right after the start, with the process id (Task 14A: the caller kills the process group later).
+# -CleanEnvironment: the child gets only what -Environment names, nothing inherited (as Invoke-ApExternal).
 # -OnExited runs once, as soon as the direct child has exited, while a leftover background process may still hold the pipes.
 # It is the caller's chance to kill such leftovers; the pipes then reach EOF and the child's own exit code is returned. Without
 # -OnExited, leftovers holding the pipes keep the read going until the deadline (exit 124), as before.
@@ -108,11 +109,12 @@ function Invoke-ApExternalStreaming {
     [Parameter(Mandatory)][string]$LogPath,
     [int]$TailLines,
     [scriptblock]$OnStarted,
-    [scriptblock]$OnExited
+    [scriptblock]$OnExited,
+    [switch]$CleanEnvironment
   )
   $logDir = Split-Path -Parent ([IO.Path]::GetFullPath($LogPath))
   if ($logDir) { [void](New-Item -ItemType Directory -Path $logDir -Force) }
-  $psi = New-ApProcessInfo -Name $Name -Arguments $Arguments -WorkingDirectory $WorkingDirectory -Environment $Environment -Redirect $true
+  $psi = New-ApProcessInfo -Name $Name -Arguments $Arguments -WorkingDirectory $WorkingDirectory -Environment $Environment -Redirect $true -CleanEnvironment $CleanEnvironment.IsPresent
   $p = [System.Diagnostics.Process]::new()
   $p.StartInfo = $psi
   $writer = [IO.StreamWriter]::new([IO.File]::Open([IO.Path]::GetFullPath($LogPath), [IO.FileMode]::Append, [IO.FileAccess]::Write, [IO.FileShare]::ReadWrite))

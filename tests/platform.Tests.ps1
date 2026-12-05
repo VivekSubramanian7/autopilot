@@ -33,12 +33,13 @@ Describe 'autopilot.ps1 argument passing' {
     $out | Should -Match '(?m)^\s+setup\s'
   }
   It 'passes flags after -- to Invoke-ApCli unchanged' {
-    $out = & pwsh -NoProfile -File $script:ap map run 12 -- echo -v hi -c | Out-String
-    $out | Should -Match 'arguments: run 12 -- echo -v hi -c'
+    # Every command is wired now (Task 19A), so map's usage error, which echoes what it got, shows the arguments.
+    $out = & pwsh -NoProfile -File $script:ap map run 12 -- echo -v hi -c 2>&1 | Out-String
+    $out | Should -Match 'got: run 12 -- echo -v hi -c'
   }
   It 'does not bind -c to -Command' {
-    $out = & pwsh -NoProfile -File $script:ap map --dry-run -c x | Out-String
-    $out | Should -Match "'map'"
-    $out | Should -Match 'arguments: --dry-run -c x'
+    $out = & pwsh -NoProfile -File $script:ap map --dry-run -c x 2>&1 | Out-String
+    $out | Should -Match 'autopilot map:'
+    $out | Should -Match 'got: --dry-run -c x'
   }
 }
