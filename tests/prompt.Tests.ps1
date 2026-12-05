@@ -382,6 +382,18 @@ Describe 'Task 12 rulings 3: agents reach GitHub only through autopilot commands
     Assert-Has $p.Worker 'autopilot push --item <run-id>/<index>'
     Assert-HasNot $p.Worker 'git push'
   }
+  It 'worker: every git command it is told to run names the worktree with -C' {
+    # The run lead starts outside the workspace, so plain `git` would run in the wrong folder.
+    # Forbidden-command mentions (git worktree/config/submodule/push/fetch/pull) are the only exceptions.
+    foreach ($text in $p.Worker, $m.Worker) {
+      $cmds = [regex]::Matches($text, '`(git [^`]*)`') | ForEach-Object { $_.Groups[1].Value }
+      $cmds | Should -Not -BeNullOrEmpty
+      $bad = @($cmds | Where-Object { $_ -notmatch '^git -C <worktree>( |$)' -and $_ -notmatch '^git (worktree|config|submodule|push|fetch|pull)\b' })
+      $bad | Should -BeNullOrEmpty -Because 'every git command must start with git -C <worktree>'
+    }
+    Assert-Has $p.Worker 'Always pass `-C <worktree>`'
+    Assert-Has $p.Agents['explorer'] 'git -C <worktree>'
+  }
   It 'worker: update_from_main merges origin/<base> that prepare already fetched' {
     Assert-Has $m.Worker '`autopilot worktree prepare` already fetched `origin/<base branch>`'
     Assert-HasNot $m.Worker 'git fetch'

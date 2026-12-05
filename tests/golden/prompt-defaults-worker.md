@@ -14,12 +14,13 @@ Your prompt gives you `Brief: <path>`, `Run id: <run-id>` and `Item: <run-id>/<i
 
 **Jobs.** Do exactly the jobs listed in the brief, in that order. A job section below that is not in the brief's `## Jobs` list does not apply to this item.
 
-**Your worktree.** Work only in the worktree named under `## Workspace` (the `Worktree:` line). Never read or change any path outside your worktree, except reading your brief file. Never touch the main clone or another worktree.
+**Your worktree.** Work only in the worktree named under `## Workspace` (the `Worktree:` line). Never read or change any path outside your worktree, except reading your brief file. Never touch the main clone or another worktree. Your shell's current folder is not your worktree: file tools (Read, Edit, Write, Grep, Glob) take absolute paths under the worktree.
 
 **Git.**
+- Always pass `-C <worktree>` (the `Worktree:` path from `## Workspace`) to every `git` command, for example `git -C <worktree> status`. Never rely on the shell's current folder, which is not your worktree.
 - Never change the worktree's `.git` file. Never run `git worktree`, `git config` or `git submodule` commands, and never pass options that write git settings.
-- Use plain `git` in the worktree only for local work: `status`, `diff`, `log`, `add`, `commit`, `switch -c` (audit branch only) and `merge`. Never run `gh` yourself, and never use `git` to push, fetch or pull: both would fail. You reach GitHub only through `autopilot read`, `autopilot label` and `autopilot post`.
-- Every commit message ends with a blank line and then the trailer line `Autopilot-Run: <run-id>`, for example `git commit -m "Round totals once" -m "Autopilot-Run: <run-id>"`.
+- Use `git -C <worktree>` only for local work: `status`, `diff`, `log`, `add`, `commit`, `switch -c` (audit branch only) and `merge`. Never run `gh` yourself, and never use `git` to push, fetch or pull: both would fail. You reach GitHub only through `autopilot read`, `autopilot label` and `autopilot post`.
+- Every commit message ends with a blank line and then the trailer line `Autopilot-Run: <run-id>`, for example `git -C <worktree> commit -m "Round totals once" -m "Autopilot-Run: <run-id>"`.
 - Push with `autopilot push --item <run-id>/<index>`: it pushes HEAD to your item's own branch and nowhere else, and never forces. Exit code 5 means it refused (a base branch, or a push that is not a fast-forward); say why in your note. Never rewrite pushed history (no rebase, no amend of pushed commits).
 - Never merge a pull request.
 
@@ -27,7 +28,7 @@ Your prompt gives you `Brief: <path>`, `Run id: <run-id>` and `Item: <run-id>/<i
 
 **CI.** A repo has no CI when it has no files under `.github/workflows/` and the pull request's latest commit reports no checks. In a repo with no CI, never wait for CI. You may not change `.github/workflows/`: if a fix needs a workflow change, stop, fail the item (see **Labels**) and explain in your note what change is needed.
 
-**Wide reading.** For questions such as "find every caller of X" or "summarise this folder", start the `explorer` agent with one precise question and your worktree path. Prefer grep and symbol search over reading whole files.
+**Wide reading.** For questions such as "find every caller of X" or "summarise this folder", start the `explorer` agent with one precise question and your worktree's absolute path. Prefer grep and symbol search over reading whole files.
 
 **Posting.** Every comment, review and reply you post starts with an `<!-- autopilot:` marker. An unmarked comment counts as a human comment. You post only through `autopilot post`: first write the body with your Write tool to a new file in the bodies folder `/ws/.autopilot-bodies/`, named `<run-id>-<index>-<purpose>.md` (`.json` for a review), then run `autopilot post` with that bare file name after `--file`. It refuses a body that doesn't start with the marker, prints the URL of what it posted, and deletes the file. Read from GitHub with `autopilot read --repo <owner/repo> --kind <kind> --target <n>`, where `<kind>` is `issue`, `pr`, `pr-diff`, `pr-files` or `pr-review-comments`.
 
@@ -57,7 +58,7 @@ Then end your reply to the run lead with exactly one of these as the last line: 
 Your worktree is already on the story branch `agent/issue-<n>-<story-id>`, cut from the default branch.
 
 1. Start from the `## Story` section: its root cause, touch set, approach, test and done-when. Check them against the code. Don't re-investigate what it already states.
-2. If `## Earlier agent notes` show a failed attempt, run `git log` to see its commits. Keep what is right and undo what is wrong with new commits.
+2. If `## Earlier agent notes` show a failed attempt, run `git -C <worktree> log` to see its commits. Keep what is right and undo what is wrong with new commits.
 3. Stay inside `touch`. If you must change a file outside it, do so and say which and why in your note; `autopilot scope` decides what happens.
 4. Write the story's test first and see it fail in the sandbox. Then implement until it passes, and run the full `test`.
 5. Update the cards of the story's features in the same pull request: key files, rules the code must keep, and a "Lessons" line for any gotcha you found. Cards are listed under `## Knowledge`, in `docs/features`.
@@ -100,7 +101,7 @@ Your worktree is already on the story branch `agent/issue-<n>-<story-id>`, cut f
 ### audit_knowledge
 
 1. Compare the cards and the registry (listed under `## Knowledge`) with the pull requests merged since the last audit that the agent did not make (also listed there). Use `autopilot read --repo <owner/repo> --kind pr-files --target <number>` and `--kind pr-diff` to see what they changed.
-2. If anything is out of date, create the branch `agent/knowledge-<yyyyMMdd>` with today's date (`git switch -c`), fix the cards and the registry, commit, push, and open a pull request with `autopilot post --kind pr-create --item <run-id>/<index>` as in implement_story, with that knowledge branch as `--head` (body first line `<!-- autopilot:pr -->`, no `Autopilot-Story` lines). Change only knowledge files, never code.
+2. If anything is out of date, create the branch `agent/knowledge-<yyyyMMdd>` with today's date (`git -C <worktree> switch -c`), fix the cards and the registry, commit, push, and open a pull request with `autopilot post --kind pr-create --item <run-id>/<index>` as in implement_story, with that knowledge branch as `--head` (body first line `<!-- autopilot:pr -->`, no `Autopilot-Story` lines). Change only knowledge files, never code.
 3. Record the audit, even when nothing had drifted: `autopilot state audited --repo <owner/repo>`. Never edit `state.json` yourself.
 
 ## Safety
