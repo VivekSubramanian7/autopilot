@@ -143,21 +143,29 @@ function Get-WtAdminDir([string]$Clone, [string]$Path) {
   }
   if ($found.Count -ne 1) { return $null }   # none or several: not verifiable
   if (-not (Test-WtAdminCommonDir $Clone $found[0])) { return $null }
+  $cw = Get-Item -LiteralPath (Join-Path $found[0] 'config.worktree') -Force -ErrorAction SilentlyContinue
+  if ($cw -and $cw.LinkTarget) { return $null }   # belt and braces: a linked config.worktree would redirect git's config
   $found[0]
 }
 
-# git reads <admin>/commondir to find the common dir (config, hooks, objects). The sandbox is denied writing it, but host git
-# must not rest on that: the file must be a plain file whose first line (relative to the admin dir unless rooted; git writes
-# ../..) resolves to exactly <clone>/.git. A config.worktree that is a link is refused too.
+# git reads <admin>/commondir to find the common dir (config, hooks, objects): the whole file, with only trailing CR/LF
+# stripped, used verbatim (no trimming). The host parses it the same way and accepts exactly two forms: `../..` (what git
+# writes) or the clone's own absolute .git path. The sandbox is denied writing the file too, so the gap between this check
+# and git's later read is accepted.
 function Test-WtAdminCommonDir([string]$Clone, [string]$Admin) {
   $f = Get-Item -LiteralPath (Join-Path $Admin 'commondir') -Force -ErrorAction SilentlyContinue
   if (-not $f -or $f.PSIsContainer -or $f.LinkTarget -or $f.Length -gt 4096) { return $false }
-  $cw = Get-Item -LiteralPath (Join-Path $Admin 'config.worktree') -Force -ErrorAction SilentlyContinue
-  if ($cw -and $cw.LinkTarget) { return $false }
-  $line = ([string](Get-Content -LiteralPath $f.FullName -TotalCount 1)).Trim()
-  if (-not $line) { return $false }
-  if (-not [IO.Path]::IsPathRooted($line)) { $line = Join-Path $Admin $line }
-  try { (Resolve-ApPathManual $line) -ceq (Resolve-ApPathManual (Join-Path $Clone '.git')) } catch { $false }
+  $bytes = try { [IO.File]::ReadAllBytes($f.FullName) } catch { return $false }
+  if ($bytes.Length -gt 4096) { return $false }
+  $text = [Text.Encoding]::UTF8.GetString($bytes).TrimEnd("`r", "`n")
+  if (-not $text -or $text -cmatch '[\r\n\x00]' -or $text -cne $text.Trim()) { return $false }
+  $dotGit = Join-Path $Clone '.git'
+  if ($text -cne '../..') {
+    $resolvedDotGit = try { Resolve-ApPathManual $dotGit } catch { return $false }
+    if ($text -cne $dotGit -and $text -cne $resolvedDotGit) { return $false }
+  }
+  $target = if ([IO.Path]::IsPathRooted($text)) { $text } else { Join-Path $Admin $text }
+  try { (Resolve-ApPathManual $target) -ceq (Resolve-ApPathManual $dotGit) } catch { $false }
 }
 
 # C1: the git prefix for a host command on the main clone: --git-dir=<clone>/.git, never `-C <clone>`, so git never searches

@@ -356,6 +356,21 @@ Describe 'R2: Get-WtAdminDir checks the commondir host-side, and host git in a w
     Set-Content (Join-Path $script:adminDir 'commondir') '../../../.wt'
     AdminOf | Should -BeNullOrEmpty
   }
+  It 'returns $null for commondir forms git would read differently from a trimmed first line' -ForEach @(
+    @{ Name = 'leading space'; Text = "" }
+    @{ Name = 'trailing space'; Text = "../.. " }
+    @{ Name = 'second line'; Text = "../..`nX" }
+    @{ Name = 'CR inside'; Text = "../..`rX" }
+    @{ Name = 'NUL inside'; Text = "../..$([char]0)X" }
+  ) {
+    $text = if ($Name -eq 'leading space') { ' ' + (Join-Path $script:clone '.git') } else { $Text }
+    [IO.File]::WriteAllBytes((Join-Path $script:adminDir 'commondir'), [Text.Encoding]::UTF8.GetBytes($text))
+    AdminOf | Should -BeNullOrEmpty
+  }
+  It 'accepts commondir with only a trailing newline stripped' {
+    [IO.File]::WriteAllBytes((Join-Path $script:adminDir 'commondir'), [Text.Encoding]::UTF8.GetBytes("../..`r`n"))
+    AdminOf | Should -Be $script:adminDir
+  }
   It 'returns $null when there is no commondir' {
     Remove-Item (Join-Path $script:adminDir 'commondir')
     AdminOf | Should -BeNullOrEmpty
