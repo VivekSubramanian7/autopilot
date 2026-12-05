@@ -14,6 +14,19 @@ Describe 'Read-ApState and Save-ApState' {
     $s.schedule | Should -BeNullOrEmpty
     @($s.skippedSteps).Count | Should -Be 0
     $s.Keys | Should -Contain 'schedule'
+    $s.Keys | Should -Contain 'agentUser'
+    $s.agentUser | Should -BeNullOrEmpty
+    $s.useCurrentAccount | Should -BeFalse
+  }
+  It 'refuses to save a state that contains a secret' {
+    $s = Read-ApState
+    $s.schedule = @{ Id = 'sk-ant-abcdefghijklmnopqrstuvwxyz' }
+    { Save-ApState -State $s } | Should -Throw -ErrorId 'ApStateError'
+    Test-Path (Get-ApPaths).State | Should -BeFalse
+  }
+  It 'saves atomically, leaving no temp file' {
+    Save-ApState -State (Read-ApState)
+    @(Get-ChildItem $env:AUTOPILOT_HOME -Force | Where-Object Name -like '*.tmp').Count | Should -Be 0
   }
   It 'round-trips lastAudit' {
     $s = Read-ApState

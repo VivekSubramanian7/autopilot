@@ -128,6 +128,13 @@ function Invoke-ApCli {
     foreach ($k in $ApCommands.Keys) { Write-Host ('  {0,-9}{1}' -f $k, $ApCommands[$k]) }
     return $(if ($Command -eq 'help') { 0 } else { 1 })
   }
+  if ($Command -eq 'apply') {
+    if ($Arguments.Count -eq 0) { return Invoke-ApApply }
+    if ($Arguments.Count -eq 1 -and $Arguments[0] -ceq '--yes') { return Invoke-ApApply -Yes }
+    Write-Error 'autopilot apply: usage: autopilot apply [--yes]' -ErrorAction Continue
+    return 1
+  }
+  if ($Command -eq 'state') { return Invoke-ApStateCommand -Arguments $Arguments }
   if ($Command -eq 'queue') { return Invoke-ApCliQueue -Arguments $Arguments }
   if ($Command -eq 'plan') { return Invoke-ApCliPlan -Arguments $Arguments }
   if ($Command -eq 'scope') { return Invoke-ApCliScope -Arguments $Arguments }

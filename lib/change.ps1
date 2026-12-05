@@ -41,6 +41,67 @@ function Invoke-LogIssueChange($Change) {
   @{ Result = $number; Finding = $null }
 }
 
+# Clones over https with the hardened host git (the same environment and credential path as `autopilot worktree prepare`'s
+# fetch), in the workspace, never into a folder that exists. Then keeps the .wt/ worktrees out of `git status` (pre-flight F65).
+function Invoke-CloneChange($Change) {
+  $repo = [string]$Change.Repo
+  $path = [string]$Change.Path
+  $fail = { param([string]$Why) @{ Result = $null; Finding = (New-ChangeFinding 'error' 'workspace' "${repo}: cloning into $path failed: $Why") } }
+  try {
+    if (Test-Path -LiteralPath $path) { return (& $fail 'the folder already exists') }
+    [void][IO.Directory]::CreateDirectory([string]$Change.Workspace)
+    $env_ = Get-ApHardHostEnv
+    $env_['GIT_TERMINAL_PROMPT'] = '0'   # no credential prompt on a terminal: stdin is not the user's
+    $r = Invoke-ApExternal -Name 'git' -Arguments @('clone', '--', [string]$Change.Url, $path) -WorkingDirectory ([string]$Change.Workspace) `
+      -Environment $env_ -CleanEnvironment
+    if ($r.ExitCode -ne 0) { return (& $fail "git clone exited $($r.ExitCode): $($r.StdErr.Trim())") }
+    Add-CloneExclude $path
+  } catch {
+    return (& $fail $_.Exception.Message)
+  }
+  @{ Result = $path; Finding = $null }
+}
+
+function Add-CloneExclude([string]$Clone) {
+  $file = Join-Path $Clone '.git/info/exclude'
+  $text = if (Test-Path -LiteralPath $file -PathType Leaf) { [IO.File]::ReadAllText($file) } else { '' }
+  if (@($text -split '\r?\n') -ccontains '.wt/') { return }
+  if ($text -and -not $text.EndsWith("`n")) { $text += "`n" }
+  Write-ApFileAtomic -Path $file -Text "$text.wt/`n"
+}
+
+# The folder agents write post bodies to: created (or narrowed) to mode 700, owner only.
+function Invoke-BodiesChange($Change) {
+  $path = [string]$Change.Path
+  try {
+    [void][IO.Directory]::CreateDirectory($path)
+    Set-ApOwnerOnlyMode $path
+  } catch {
+    return @{ Result = $null; Finding = (New-ChangeFinding 'error' 'workspace' "creating the bodies folder $path failed: $($_.Exception.Message)") }
+  }
+  @{ Result = $path; Finding = $null }
+}
+
+# An agent definition: written only when the file is missing or carries the managed marker. Result is the name, for state.
+function Invoke-AgentDefChange($Change) {
+  $path = [string]$Change.Path
+  $name = [string]$Change.Name
+  try {
+    if ((Test-Path -LiteralPath $path) -and -not (Test-ApManagedAgentText ([IO.File]::ReadAllText($path)))) {
+      return @{ Result = $null; Finding = (New-ChangeFinding 'error' "agent:$name" "$path was not written by autopilot; rename your agent ``$name``, then run apply again.") }
+    }
+    Write-ApFileAtomic -Path $path -Text ([string]$Change.Text)
+  } catch {
+    return @{ Result = $null; Finding = (New-ChangeFinding 'error' "agent:$name" "writing $path failed: $($_.Exception.Message)") }
+  }
+  @{ Result = $name; Finding = $null }
+}
+
+function Invoke-ScheduleAreaChange($Change) {
+  try { @{ Result = (Invoke-ApScheduleChange -Change $Change); Finding = $null } }   # platform adapter
+  catch { @{ Result = $null; Finding = (New-ChangeFinding 'error' 'schedule' "the schedule change failed: $($_.Exception.Message)") } }
+}
+
 function Invoke-ApChange {
   [CmdletBinding()]
   param([Parameter(Mandatory)][System.Collections.IDictionary]$Change)
@@ -51,6 +112,10 @@ function Invoke-ApChange {
     'claude-allow' { Invoke-EnfRuleChange $Change }
     'claude-sandbox' { Invoke-EnfSandboxChange $Change }
     'ruleset' { Invoke-EnfRulesetChange $Change }
+    'clone' { Invoke-CloneChange $Change }
+    'bodies' { Invoke-BodiesChange $Change }
+    'agent-def' { Invoke-AgentDefChange $Change }
+    'schedule' { Invoke-ScheduleAreaChange $Change }
     default { throw "Unknown change area '$($Change['Area'])'." }
   }
 }

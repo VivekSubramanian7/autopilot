@@ -65,3 +65,19 @@ function Protect-ApText {
   if ([string]::IsNullOrEmpty($Text)) { return '' }
   $script:ApSecretRegex.Replace($Text, '[REDACTED]')
 }
+
+# Writes UTF-8 text (no BOM) atomically: a temp file in the same folder, then one move over the target. Creates the folder.
+function Write-ApFileAtomic {
+  [CmdletBinding()]
+  param([Parameter(Mandatory)][string]$Path, [Parameter(Mandatory)][AllowEmptyString()][string]$Text)
+  $full = [IO.Path]::GetFullPath($Path)
+  $dir = Split-Path -Parent $full
+  [void][IO.Directory]::CreateDirectory($dir)
+  $tmp = Join-Path $dir ".$(Split-Path -Leaf $full).$([guid]::NewGuid().ToString('N')).tmp"
+  try {
+    [IO.File]::WriteAllText($tmp, $Text, [Text.UTF8Encoding]::new($false))
+    [IO.File]::Move($tmp, $full, $true)
+  } finally {
+    if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue }
+  }
+}
