@@ -18,6 +18,23 @@ $ApCommands = [ordered]@{
   help     = 'Show this list.'
 }
 
+function Invoke-ApCliQueue {
+  param([string[]]$Arguments)
+  $queueArgs = @{}
+  for ($i = 0; $i -lt $Arguments.Count; $i++) {
+    switch ($Arguments[$i]) {
+      '--json' { $queueArgs.Json = $true }
+      '--phase' {
+        $i++
+        if ($i -ge $Arguments.Count -or $Arguments[$i] -cnotin 'plan', 'work') { Write-Error 'autopilot queue: --phase needs plan or work.' -ErrorAction Continue; return 1 }
+        $queueArgs.Phase = $Arguments[$i]
+      }
+      default { Write-Error "autopilot queue: unknown argument '$($Arguments[$i])'. Usage: autopilot queue [--json] [--phase plan|work]" -ErrorAction Continue; return 1 }
+    }
+  }
+  Invoke-ApQueueCommand @queueArgs
+}
+
 function Invoke-ApCli {
   [CmdletBinding()]
   param(
@@ -30,6 +47,7 @@ function Invoke-ApCli {
     foreach ($k in $ApCommands.Keys) { Write-Host ('  {0,-9}{1}' -f $k, $ApCommands[$k]) }
     return $(if ($Command -eq 'help') { 0 } else { 1 })
   }
+  if ($Command -eq 'queue') { return Invoke-ApCliQueue -Arguments $Arguments }
   Write-Host "autopilot: '$Command' isn't wired up yet (arguments: $($Arguments -join ' '))"
   return 1
 }
