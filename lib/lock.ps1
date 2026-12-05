@@ -1,40 +1,65 @@
 #Requires -Version 7.4
 # Single-run lock. The lock file holds { runId, startedAt, pid } and is created with FileMode.CreateNew, so exactly one
 # run can acquire it. A stale lock (older than MaxAge, unreadable, or dated more than 5 minutes ahead) is deleted and
-# the create is retried once; losing that retry means another run won the race. A lock is never overwritten in place.
+# the create is retried once; losing that retry means another run won the race. A lock is never overwritten in place:
+# a stale lock is renamed aside, and renamed back if it turns out to be a fresh one.
 
 $script:ApLockFutureSkew = [TimeSpan]::FromMinutes(5)
+$script:ApLockCorruptGrace = [TimeSpan]::FromSeconds(60)
 
-# Seam: creates the file exclusively. Returns $false when it already exists.
+# Seam: writes the lock content.
+function Write-ApLockStream([IO.Stream]$Stream, [byte[]]$Bytes) {
+  $Stream.Write($Bytes, 0, $Bytes.Length)
+  $Stream.Flush()
+}
+
+# Seam: creates the file exclusively. Returns $false when it already exists. A failed write removes the half-made file.
 function New-ApLockFile {
   param([string]$Path, [string]$Json)
   try { $stream = [IO.File]::Open($Path, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None) }
   catch [IO.IOException] { if (Test-Path -LiteralPath $Path) { return $false }; throw }
   try {
     $bytes = [Text.UTF8Encoding]::new($false).GetBytes($Json)
-    $stream.Write($bytes, 0, $bytes.Length)
-  } finally { $stream.Dispose() }
+    Write-ApLockStream $stream $bytes
+  } catch {
+    $stream.Dispose()
+    Remove-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
+    throw
+  }
+  $stream.Dispose()
   $true
 }
 
-# Seam: removes a stale lock.
-function Remove-ApLockFile {
-  param([string]$Path)
-  Remove-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
+# Seam: renames a stale lock aside to a unique name. Never overwrites.
+function Move-ApLockAside {
+  param([string]$Path, [string]$Tomb)
+  [IO.File]::Move($Path, $Tomb, $false)
 }
 
-# $true when the lock may be taken over: unreadable, no valid startedAt, too old, or too far in the future.
-function Test-ApLockStale([string]$Path, [TimeSpan]$MaxAge, [DateTimeOffset]$Now) {
+# Judges the lock file. Returns @{ State = 'free'|'held'|'stale'; Bytes }.
+#  free:  the file is gone.
+#  held:  a live lock, or one that cannot be read right now (sharing or permission error never counts as stale).
+#  stale: older than MaxAge, dated over 5 minutes ahead, or empty/unparseable with a filesystem last-write time over
+#         60 seconds old (a fresh empty file is a lock still being written).
+function Get-ApLockState([string]$Path, [TimeSpan]$MaxAge, [DateTimeOffset]$Now) {
   try {
-    $text = Get-Content -LiteralPath $Path -Raw -ErrorAction Stop
-    $lock = $text | ConvertFrom-Json -ErrorAction Stop
-    $raw = $lock.startedAt
+    $bytes = [IO.File]::ReadAllBytes($Path)
+    $written = [IO.File]::GetLastWriteTimeUtc($Path)
+  } catch [IO.FileNotFoundException], [IO.DirectoryNotFoundException] { return @{ State = 'free'; Bytes = $null } }
+  catch { return @{ State = 'held'; Bytes = $null } }
+  $started = $null
+  try {
+    $raw = ([Text.UTF8Encoding]::new($false).GetString($bytes) | ConvertFrom-Json -ErrorAction Stop).startedAt
     $started = if ($raw -is [datetime]) { [DateTimeOffset]::new($raw) }
     elseif ($raw -is [string] -and $raw) { [DateTimeOffset]::Parse($raw, [cultureinfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind) }
-    else { return $true }
-  } catch { return $true }
+  } catch { $started = $null }
+  if ($null -eq $started) {
+    $old = ([DateTime]::UtcNow - $written) -gt $script:ApLockCorruptGrace
+    return @{ State = $(if ($old) { 'stale' } else { 'held' }); Bytes = $bytes }
+  }
   $age = $Now - $started
-  $age -gt $MaxAge -or $age -lt - $script:ApLockFutureSkew
+  $stale = $age -gt $MaxAge -or $age -lt - $script:ApLockFutureSkew
+  @{ State = $(if ($stale) { 'stale' } else { 'held' }); Bytes = $bytes }
 }
 
 function Enter-ApRunLock {
@@ -48,9 +73,25 @@ function Enter-ApRunLock {
   )
   $json = [ordered]@{ runId = $RunId; startedAt = $Now.ToString('o', [cultureinfo]::InvariantCulture); pid = $PID } | ConvertTo-Json -Compress
   if (New-ApLockFile -Path $Path -Json $json) { return $true }
-  if (-not (Test-ApLockStale $Path $MaxAge $Now)) { return $false }
-  Remove-ApLockFile -Path $Path
-  [bool](New-ApLockFile -Path $Path -Json $json)   # one retry; false means another run won the race
+  $judged = Get-ApLockState $Path $MaxAge $Now
+  if ($judged.State -eq 'held') { return $false }
+  if ($judged.State -eq 'free') { return [bool](New-ApLockFile -Path $Path -Json $json) }
+
+  # Stale: rename it aside (never delete or overwrite in place), check we moved the bytes we judged, then create once.
+  $tomb = "$Path.stale-$([guid]::NewGuid().ToString('N'))"
+  try { Move-ApLockAside -Path $Path -Tomb $tomb }
+  catch [IO.FileNotFoundException], [IO.DirectoryNotFoundException] { return [bool](New-ApLockFile -Path $Path -Json $json) }
+  catch { return $false }
+  $same = $false
+  try { $same = [Linq.Enumerable]::SequenceEqual([byte[]][IO.File]::ReadAllBytes($tomb), [byte[]]$judged.Bytes) } catch { $same = $false }
+  if ($same) {
+    Remove-Item -LiteralPath $tomb -Force -ErrorAction SilentlyContinue
+    return [bool](New-ApLockFile -Path $Path -Json $json)   # one retry; false means another run won the race
+  }
+  # We took a fresh lock by mistake: put it back, unless a new lock already exists.
+  try { [IO.File]::Move($tomb, $Path, $false) }
+  catch { Remove-Item -LiteralPath $tomb -Force -ErrorAction SilentlyContinue }
+  $false
 }
 
 function Exit-ApRunLock {
@@ -65,7 +106,7 @@ function Set-ApCurrentRun([string]$RunsDir, [string]$RunId) {
   $tmp = Join-Path $RunsDir ".current.$([guid]::NewGuid().ToString('N')).tmp"
   try {
     Set-Content -LiteralPath $tmp -Value $RunId -NoNewline -Encoding utf8NoBOM
-    Move-Item -LiteralPath $tmp -Destination (Join-Path $RunsDir 'current') -Force
+    [IO.File]::Move($tmp, (Join-Path $RunsDir 'current'), $true)   # one rename: readers never see it missing
   } finally { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue }
 }
 

@@ -41,6 +41,7 @@ Describe 'Enter-ApRunLock' {
     @{ Name = 'json array'; Text = '[1,2]' }
   ) {
     Set-Content -LiteralPath $lock -Value $Text -NoNewline
+    (Get-Item -LiteralPath $lock).LastWriteTimeUtc = [DateTime]::UtcNow.AddMinutes(-5)
     Enter-ApRunLock -Path $lock -MaxAge $max -Now $now -RunId 'new' | Should -BeTrue
     (Read-Lock $lock).runId | Should -Be 'new'
   }
@@ -54,17 +55,61 @@ Describe 'Enter-ApRunLock' {
     Enter-ApRunLock -Path $lock -MaxAge $max -Now $now -RunId 'new' | Should -BeFalse
     (Read-Lock $lock).runId | Should -Be 'skew'
   }
-  It 'returns false when another run takes the path between the stale delete and the create' {
+  It 'counts a fresh empty or garbage lock as held (the winner is still writing it)' -ForEach @(@{ Text = '' }, @{ Text = 'not json{' }) {
+    Set-Content -LiteralPath $lock -Value $Text -NoNewline
+    Enter-ApRunLock -Path $lock -MaxAge $max -Now $now -RunId 'new' | Should -BeFalse
+    [IO.File]::ReadAllText($lock) | Should -Be $Text
+    @(Get-ChildItem -LiteralPath (Split-Path $lock) -Filter '*.stale-*').Count | Should -Be 0
+  }
+  It 'counts a lock that cannot be read because of a sharing error as held' {
     Write-Lock $lock 'old' $now.AddHours(-5)
-    $p = $lock; $n = $now
-    Mock Remove-ApLockFile -ModuleName Autopilot -MockWith ({
-        param($Path)
-        Remove-Item -LiteralPath $Path -Force
+    $held = [IO.File]::Open($lock, [IO.FileMode]::Open, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+    try { Enter-ApRunLock -Path $lock -MaxAge $max -Now $now -RunId 'new' | Should -BeFalse }
+    finally { $held.Dispose() }
+    (Read-Lock $lock).runId | Should -Be 'old'
+  }
+  It 'removes the half-made file and rethrows when the write after CreateNew throws' {
+    Mock Write-ApLockStream -ModuleName Autopilot -MockWith { throw [IO.IOException]::new('disk full') }
+    { Enter-ApRunLock -Path $lock -MaxAge $max -Now $now -RunId 'r1' } | Should -Throw '*disk full*'
+    Test-Path -LiteralPath $lock | Should -BeFalse
+  }
+  It 'returns false when another run takes the path between the stale rename and the create' {
+    Write-Lock $lock 'old' $now.AddHours(-5)
+    $n = $now
+    Mock Move-ApLockAside -ModuleName Autopilot -MockWith ({
+        param($Path, $Tomb)
+        [IO.File]::Move($Path, $Tomb, $false)
         Set-Content -LiteralPath $Path -Value ('{"runId":"winner","startedAt":"' + $n.ToString('o') + '","pid":2}')
       }.GetNewClosure())
     Enter-ApRunLock -Path $lock -MaxAge $max -Now $now -RunId 'loser' | Should -BeFalse
     (Read-Lock $lock).runId | Should -Be 'winner'
-    Should -Invoke Remove-ApLockFile -ModuleName Autopilot -Times 1 -Exactly
+    Should -Invoke Move-ApLockAside -ModuleName Autopilot -Times 1 -Exactly
+    @(Get-ChildItem -LiteralPath (Split-Path $lock) -Filter '*.stale-*').Count | Should -Be 0
+  }
+  It 'moves a fresh lock back when it appears between judging and the rename' {
+    Write-Lock $lock 'old' $now.AddHours(-5)
+    $n = $now
+    Mock Move-ApLockAside -ModuleName Autopilot -MockWith ({
+        param($Path, $Tomb)
+        Set-Content -LiteralPath $Path -Value ('{"runId":"fresh","startedAt":"' + $n.ToString('o') + '","pid":2}')
+        [IO.File]::Move($Path, $Tomb, $false)
+      }.GetNewClosure())
+    Enter-ApRunLock -Path $lock -MaxAge $max -Now $now -RunId 'loser' | Should -BeFalse
+    (Read-Lock $lock).runId | Should -Be 'fresh'
+    @(Get-ChildItem -LiteralPath (Split-Path $lock) -Filter '*.stale-*').Count | Should -Be 0
+  }
+  It 'deletes the tomb when a fresh lock was taken by mistake and a new lock already exists' {
+    Write-Lock $lock 'old' $now.AddHours(-5)
+    $n = $now
+    Mock Move-ApLockAside -ModuleName Autopilot -MockWith ({
+        param($Path, $Tomb)
+        Set-Content -LiteralPath $Path -Value ('{"runId":"fresh","startedAt":"' + $n.ToString('o') + '","pid":2}')
+        [IO.File]::Move($Path, $Tomb, $false)
+        Set-Content -LiteralPath $Path -Value ('{"runId":"newest","startedAt":"' + $n.ToString('o') + '","pid":3}')
+      }.GetNewClosure())
+    Enter-ApRunLock -Path $lock -MaxAge $max -Now $now -RunId 'loser' | Should -BeFalse
+    (Read-Lock $lock).runId | Should -Be 'newest'
+    @(Get-ChildItem -LiteralPath (Split-Path $lock) -Filter '*.stale-*').Count | Should -Be 0
   }
 }
 
@@ -96,6 +141,14 @@ Describe 'autopilot lock' {
     [datetime]::ParseExact($id, 'yyyyMMdd-HHmmss', $null) | Should -BeLessThan $local.DateTime.AddMinutes(1)
     [datetime]::ParseExact($id, 'yyyyMMdd-HHmmss', $null) | Should -BeGreaterThan $local.DateTime.AddMinutes(-1)
     @(Get-ChildItem -LiteralPath $paths.Runs -File).Name | Should -Be @('current')
+  }
+  It 'replaces an existing Runs/current in one step' {
+    $paths = Get-ApPaths
+    New-Item -ItemType Directory -Path $paths.Runs | Out-Null
+    Set-Content -LiteralPath (Join-Path $paths.Runs 'current') -Value 'old-run' -NoNewline
+    & (Get-Module Autopilot) { param($d) Set-ApCurrentRun $d 'new-run' } $paths.Runs
+    Get-Content -LiteralPath (Join-Path $paths.Runs 'current') -Raw | Should -Be 'new-run'
+    @(Get-ChildItem -LiteralPath $paths.Runs -Force -File).Name | Should -Be @('current')
   }
   It 'the queue reads the run id that acquire wrote' {
     $paths = Get-ApPaths
