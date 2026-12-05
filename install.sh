@@ -63,6 +63,13 @@ exec /usr/bin/env -i "\${keep[@]}" PATH="/usr/local/bin:${prefix}/bin:\${HOME:-}
 LAUNCHER_EOF
 }
 
+# Creates a temporary folder in TMP_DIR and removes it when the script exits. The path is expanded when the trap is set,
+# because the trap runs after every function-local variable is gone.
+make_tmp() {
+  TMP_DIR=$(mktemp -d) || die "could not create a temporary folder."
+  trap "rm -rf ${(q)TMP_DIR}" EXIT
+}
+
 check_system() {
   local ver major arch
   ver=$(sw_vers -productVersion) || die "could not read the macOS version."
@@ -97,8 +104,8 @@ admin_phase() {
     die "could not resolve '$ref' of $owner/autopilot to a commit."
   [[ "$sha" =~ '^[0-9a-f]{40}$' ]] || die "could not resolve '$ref' of $owner/autopilot to a commit."
   if (( DRY_RUN )); then tmp=/tmp/autopilot-install.XXXXXX; else
-    tmp=$(mktemp -d) || die "could not create a temporary folder."
-    trap 'rm -rf "$tmp"' EXIT
+    make_tmp
+    tmp=$TMP_DIR
   fi
   run curl -fsSL -o "$tmp/autopilot.tgz" "https://codeload.github.com/$owner/autopilot/tar.gz/$sha"
   run sudo rm -rf "$toolkit"
@@ -164,7 +171,7 @@ main() {
       *) die "usage: install.sh [--ref <ref>] [--owner <github-user>] [--dry-run]" ;;
     esac
   done
-  [[ $toolkit == /?*/?* && $toolkit != *..* ]] || die "AUTOPILOT_TOOLKIT must be an absolute path of at least two components, without '..'."
+  [[ $toolkit == /?*/autopilot && $toolkit != *..* ]] || die "AUTOPILOT_TOOLKIT must be an absolute path whose last folder is named autopilot, without '..'."
   [[ "$ref" =~ '^[A-Za-z0-9._/-]+$' ]] || die "invalid --ref '$ref'"
   [[ "$owner" =~ '^[A-Za-z0-9-]+$' ]] || die "invalid --owner '$owner'"
 

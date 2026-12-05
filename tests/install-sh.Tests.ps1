@@ -9,7 +9,7 @@ BeforeAll {
   function script:Invoke-Install {
     param([string[]]$Arguments = @('--dry-run', '--ref', 'main', '--owner', 'tester'), [hashtable]$Env = @{}, [string]$StubDir = $script:stubs, [string]$Version)
     $id = [guid]::NewGuid().ToString('N')
-    $toolkit = (New-Item -ItemType Directory -Path (Join-Path $TestDrive "tk-$id")).FullName
+    $toolkit = (New-Item -ItemType Directory -Path (Join-Path $TestDrive "tk-$id/autopilot")).FullName
     $home1 = (New-Item -ItemType Directory -Path (Join-Path $TestDrive "home-$id")).FullName
     $sudoLog = Join-Path $TestDrive "sudo-$id.log"
     if ($Version) { Set-Content -LiteralPath (Join-Path $toolkit 'VERSION') -Value $Version }
@@ -99,7 +99,7 @@ Describe 'install.sh admin phase (dry run)' {
     $r.All | Should -Match 'could not resolve'
   }
   It 'refuses a dangerous AUTOPILOT_TOOLKIT before any sudo line' {
-    foreach ($bad in '/', '/usr', '/tmp/../etc', 'relative/dir') {
+    foreach ($bad in '/', '/usr', '/usr/local', '/tmp/../etc', 'relative/dir', '/tmp/autopilot/..', '/autopilot') {
       $r = Invoke-Install -Env @{ AUTOPILOT_TOOLKIT = $bad }
       $r.Code | Should -Be 1 -Because $bad
       $r.Out | Should -Not -Match '\+ sudo rm' -Because $bad
@@ -189,6 +189,18 @@ Describe 'install.sh launcher' {
     $r.ExitCode | Should -Be 0 -Because $r.StdErr
     $r.StdOut | Should -Not -Match '(?m)^(COLUMNS|LINES|LOGNAME)='
     $r = Invoke-ApExternal -Name $launcher -CleanEnvironment -Environment @{ HOME = '/home/someone'; LOGNAME = [Environment]::UserName }
+    $r.ExitCode | Should -Be 0 -Because $r.StdErr
     $r.StdOut | Should -Match "(?m)^LOGNAME=$([regex]::Escape([Environment]::UserName))"
+  }
+
+  It 'removes its download folder at exit, with no "parameter not set" noise' {
+    $mark = Join-Path $TestDrive 'tmpmark'
+    $code = 'm=$2; source "$1"; setopt err_exit no_unset; f() { local tmp; make_tmp; tmp=$TMP_DIR; print -r -- $TMP_DIR > "$m" }; f; exit 0'
+    $r = Invoke-ApExternal -Name '/bin/zsh' -Arguments @('-c', $code, 'x', $script:installSh, $mark) -Environment @{ AUTOPILOT_INSTALL_NO_MAIN = '1'; PATH = '/bin:/usr/bin' } -CleanEnvironment
+    $r.ExitCode | Should -Be 0 -Because $r.StdErr
+    $r.StdErr | Should -Not -Match 'parameter not set'
+    $dir = (Get-Content -LiteralPath $mark -Raw).Trim()
+    $dir | Should -Not -BeNullOrEmpty
+    Test-Path -LiteralPath $dir | Should -BeFalse
   }
 }
