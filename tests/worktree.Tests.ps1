@@ -414,3 +414,38 @@ Describe 'R2: Get-WtAdminDir checks the commondir host-side, and host git in a w
     }
   }
 }
+
+Describe 'I1: one attribute policy for host checkouts and status (real git)' {
+  It 'a worktree of a repo with eol=crlf attributes is clean after worktree add, reset --hard and the sweep status check' {
+    $ws = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+    $clone = Join-Path $ws 'o__r'
+    New-Item -ItemType Directory -Path $clone -Force | Out-Null
+    & git -C $clone init -q -b main 2>&1 | Out-Null
+    Set-Content (Join-Path $clone '.gitattributes') '*.bat eol=crlf' -NoNewline
+    [IO.File]::WriteAllText((Join-Path $clone 'a.bat'), "echo hi`n")
+    & git -C $clone add -A 2>&1 | Out-Null
+    & git -C $clone -c user.name=t -c user.email=t@t commit -q -m init 2>&1 | Out-Null
+    $path = Join-Path $clone '.wt/feat'
+    $r = & (Get-Module Autopilot) {
+      param($clone, $path)
+      [void](Invoke-WtGit ((Get-ApCloneGit $clone) + @('worktree', 'add', '-b', 'feat', $path, 'main')) -AttrSource (Resolve-WtSha $clone 'main'))
+      $admin = Get-WtAdminDir $clone $path
+      $hard = Get-WtHardGit $admin $path
+      $out = @{ Admin = $admin }
+      $out.Status1 = ([string](Invoke-WtGit ($hard + @('status', '--porcelain', '--ignore-submodules=all')) -AttrSource (Get-WtHeadSha $hard)).StdOut).Trim()
+      [void](Invoke-WtGit ($hard + @('reset', '--hard', 'main')) -AttrSource (Resolve-WtSha $clone 'main'))
+      $out.Status2 = ([string](Invoke-WtGit ($hard + @('status', '--porcelain', '--ignore-submodules=all')) -AttrSource (Get-WtHeadSha $hard)).StdOut).Trim()
+      $out
+    } $clone $path
+    $r.Admin | Should -Not -BeNullOrEmpty
+    [IO.File]::ReadAllText((Join-Path $path 'a.bat')) | Should -Be "echo hi`r`n"   # the built-in eol conversion ran
+    $r.Status1 | Should -BeNullOrEmpty
+    $r.Status2 | Should -BeNullOrEmpty
+  }
+  It 'Get-WtHardEnv drops the user config and takes the attribute source as a parameter' {
+    $e = & (Get-Module Autopilot) { Get-WtHardEnv 'abc123' }
+    $e['GIT_ATTR_SOURCE'] | Should -Be 'abc123'
+    $e['GIT_CONFIG_GLOBAL'] | Should -Be '/dev/null'
+    $e['GIT_CONFIG_NOSYSTEM'] | Should -Be '1'
+  }
+}

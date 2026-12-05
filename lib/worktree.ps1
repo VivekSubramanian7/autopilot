@@ -201,18 +201,31 @@ function Get-WtHardGit([string]$Admin, [string]$Path) {
 # filter, diff or merge driver the attributes name can run.
 $script:WtEmptyTree = '4b825dc642cb6eb9a060e54bf8d69288fbee4904'
 
-# The environment of every host git that runs inside a worktree: Get-ApHardHostEnv plus no attributes from the worktree
-# (GIT_ATTR_SOURCE) and no global attributes file (core.attributesFile=/dev/null, through GIT_CONFIG_COUNT).
+# The environment of every host git that checks out or inspects a worktree: Get-ApHardHostEnv, no user config (so no filter,
+# LFS or diff driver can exist: GIT_CONFIG_GLOBAL=/dev/null, core.attributesFile=/dev/null through GIT_CONFIG_COUNT), and
+# GIT_ATTR_SOURCE pointing at a tree the host resolved itself (never the sandbox-written worktree or index). Built-in
+# conversions (eol, text, ident, working-tree-encoding) then apply consistently and run no code. LFS files arrive as
+# pointer files. The default source is the empty tree: no attributes at all (used where conversions don't matter, and by map).
 function Get-WtHardEnv {
   [OutputType([hashtable])]
-  param()
+  param([string]$AttrSource = $script:WtEmptyTree)
+  if (-not $AttrSource) { $AttrSource = $script:WtEmptyTree }
   $e = Get-ApHardHostEnv
+  $e['GIT_CONFIG_GLOBAL'] = '/dev/null'
   $n = [int]$e['GIT_CONFIG_COUNT']
   $e["GIT_CONFIG_KEY_$n"] = 'core.attributesFile'
   $e["GIT_CONFIG_VALUE_$n"] = '/dev/null'
   $e['GIT_CONFIG_COUNT'] = "$($n + 1)"
-  $e['GIT_ATTR_SOURCE'] = $script:WtEmptyTree
+  $e['GIT_ATTR_SOURCE'] = $AttrSource
   $e
+}
+
+# The commit the host itself resolves HEAD to in a worktree (through the hardened admin-dir git), used as the attribute source
+# for status. Falls back to the empty tree when git gives nothing (the commit is then simply not found, never trusted).
+function Get-WtHeadSha([string[]]$Hard) {
+  $r = Invoke-ApExternal -Name 'git' -Arguments ([string[]]($Hard + @('rev-parse', '--verify', '-q', 'HEAD^{commit}'))) -Environment (Get-WtHardEnv) -CleanEnvironment
+  $sha = ([string]$r.StdOut).Trim()
+  if ($r.ExitCode -eq 0 -and $sha -cmatch '^[0-9a-f]{40,64}$') { $sha } else { $script:WtEmptyTree }
 }
 
 # ---- clean-up ----
@@ -284,7 +297,8 @@ function Remove-ApWorktrees {
             Write-Error "autopilot sweep: kept idle worktree $($wt.Path): it cannot be verified as the clone's own worktree." -ErrorAction Continue
             $remove = $false
           } else {
-            $st = Invoke-ApExternal -Name 'git' -Arguments ((Get-WtHardGit $admin $wt.Path) + @('status', '--porcelain', '--ignore-submodules=all')) -Environment (Get-WtHardEnv) -CleanEnvironment
+            $hardGit = Get-WtHardGit $admin $wt.Path
+            $st = Invoke-ApExternal -Name 'git' -Arguments ($hardGit + @('status', '--porcelain', '--ignore-submodules=all')) -Environment (Get-WtHardEnv (Get-WtHeadSha $hardGit)) -CleanEnvironment
             if ($st.ExitCode -ne 0) { throw (New-ApError -Id 'ApExternalError' -Message "git status exited $($st.ExitCode): $($st.StdErr.Trim())") }
             if (([string]$st.StdOut).Trim()) {
               Write-Error "autopilot sweep: kept idle worktree $($wt.Path): it has uncommitted changes." -ErrorAction Continue

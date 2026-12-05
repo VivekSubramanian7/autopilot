@@ -184,7 +184,8 @@ Describe 'Invoke-ApWorktreePrepareCommand (mocked git)' {
     Write-Queue (Q @{})
     (Prepare).Code | Should -Be 0
     $flags = '-c core.fsmonitor=false -c core.hooksPath=/dev/null -c submodule.recurse=false -c diff.ignoreSubmodules=all'
-    Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 3 -Exactly -ParameterFilter { $Arguments[0] -like '--git-dir=*' -and $Arguments[1] -like '--work-tree=*' -and ($Arguments -join ' ') -like "* $flags *" }
+    # the HEAD rev-parse that picks status's attribute source, the status and the merge-base calls
+    Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 4 -Exactly -ParameterFilter { $Arguments[0] -like '--git-dir=*' -and $Arguments[1] -like '--work-tree=*' -and ($Arguments -join ' ') -like "* $flags *" }
     Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 1 -Exactly -ParameterFilter { $Arguments -contains 'status' -and $Arguments -contains '--ignore-submodules=all' }
     Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 0 -ParameterFilter { $Arguments[0] -eq '-C' -and $Arguments[1] -like '*/.wt/*' }
   }

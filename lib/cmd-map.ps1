@@ -155,7 +155,7 @@ function Invoke-ApMap {
     # The main clone only fetches; the work happens in a new worktree on a new branch cut from origin/<default>.
     [void](Invoke-WtGit ((Get-ApCloneGit $clone) + @('fetch', '--prune')))
     $pick = Get-MapBranch $clone $workspace $Repo $prefix $Now
-    [void](Invoke-WtGit ((Get-ApCloneGit $clone) + @('worktree', 'add', '-b', $pick.Branch, $pick.Path, "origin/$default")))
+    [void](Invoke-WtGit ((Get-ApCloneGit $clone) + @('worktree', 'add', '-b', $pick.Branch, $pick.Path, "origin/$default")) -AttrSource (Resolve-WtSha $clone "origin/$default"))
     $made = $pick
     $admin = Get-WtAdminDir $clone $pick.Path
     if (-not $admin) { throw (New-ApError -Id 'ApWorktreeError' -Message "The new worktree $($pick.Path) is not registered by the clone.") }

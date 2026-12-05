@@ -4,17 +4,24 @@
 
 # Host git here runs outside the agent's sandbox (Task 12 ruling 3, item 8): a clean environment (no GIT_* from the caller) and
 # the fixed settings of Get-ApGitHardEnv, so the argument lists stay as they are. It runs in the safe folder (exec.ps1).
-function Get-WtHostGitEnv([switch]$Worktree) { if ($Worktree) { Get-WtHardEnv } else { Get-ApHardHostEnv } }
+function Get-WtHostGitEnv([switch]$Hardened, [string]$AttrSource) { if ($Hardened) { Get-WtHardEnv $AttrSource } else { Get-ApHardHostEnv } }
 
-# -Worktree: the command runs inside a worktree (Get-WtHardGit), so it also reads no attributes from it (Get-WtHardEnv).
-function Invoke-WtHostGit([string[]]$GitArgs, [switch]$Worktree) {
-  Invoke-ApExternal -Name 'git' -Arguments $GitArgs -Environment (Get-WtHostGitEnv -Worktree:$Worktree) -CleanEnvironment
+# -AttrSource: the command checks out or inspects a worktree: no user config, attributes only from that host-resolved tree (Get-WtHardEnv).
+function Invoke-WtHostGit([string[]]$GitArgs, [string]$AttrSource) {
+  Invoke-ApExternal -Name 'git' -Arguments $GitArgs -Environment (Get-WtHostGitEnv -Hardened:$PSBoundParameters.ContainsKey('AttrSource') -AttrSource $AttrSource) -CleanEnvironment
 }
 
-function Invoke-WtGit([string[]]$GitArgs, [switch]$Worktree) {
-  $r = Invoke-WtHostGit $GitArgs -Worktree:$Worktree
+function Invoke-WtGit([string[]]$GitArgs, [string]$AttrSource) {
+  $r = if ($PSBoundParameters.ContainsKey('AttrSource')) { Invoke-WtHostGit $GitArgs -AttrSource $AttrSource } else { Invoke-WtHostGit $GitArgs }
   if ($r.ExitCode -ne 0) { throw (New-ApError -Id 'ApExternalError' -Message (Protect-ApText "git $($GitArgs -join ' ') exited $($r.ExitCode): $($r.StdErr.Trim())")) }
   $r
+}
+
+# The commit a ref names, resolved by the host on the clone (the empty tree when git gives nothing, e.g. under a mock: no attributes at all).
+function Resolve-WtSha([string]$Clone, [string]$Ref) {
+  $r = Invoke-WtHostGit ((Get-ApCloneGit $Clone) + @('rev-parse', '--verify', '--quiet', "$Ref^{commit}"))
+  $sha = ([string]$r.StdOut).Trim()
+  if ($r.ExitCode -eq 0 -and $sha -cmatch '^[0-9a-f]{40,64}$') { $sha } else { $script:WtEmptyTree }
 }
 
 function Test-WtRef([string]$Clone, [string]$Ref) {
@@ -26,10 +33,10 @@ function Test-WtRef([string]$Clone, [string]$Ref) {
 function Update-WtBranch([string]$Clone, [string]$Path, [string]$Branch, [string[]]$Hard) {
   if (-not (Test-WtRef $Clone "origin/$Branch")) { return 0 }
   $hard = $Hard
-  $behind = Invoke-WtHostGit ($hard + @('merge-base', '--is-ancestor', 'HEAD', "origin/$Branch")) -Worktree
-  if ($behind.ExitCode -eq 0) { [void](Invoke-WtGit ($hard + @('reset', '--hard', "origin/$Branch")) -Worktree); return 0 }
+  $behind = Invoke-WtHostGit ($hard + @('merge-base', '--is-ancestor', 'HEAD', "origin/$Branch")) -AttrSource $script:WtEmptyTree
+  if ($behind.ExitCode -eq 0) { [void](Invoke-WtGit ($hard + @('reset', '--hard', "origin/$Branch")) -AttrSource (Resolve-WtSha $Clone "origin/$Branch")); return 0 }
   if ($behind.ExitCode -ne 1) { throw (New-ApError -Id 'ApExternalError' -Message (Protect-ApText "git merge-base exited $($behind.ExitCode): $($behind.StdErr.Trim())")) }
-  $ahead = Invoke-WtHostGit ($hard + @('merge-base', '--is-ancestor', "origin/$Branch", 'HEAD')) -Worktree
+  $ahead = Invoke-WtHostGit ($hard + @('merge-base', '--is-ancestor', "origin/$Branch", 'HEAD')) -AttrSource $script:WtEmptyTree
   if ($ahead.ExitCode -eq 0) { return 0 }
   if ($ahead.ExitCode -ne 1) { throw (New-ApError -Id 'ApExternalError' -Message (Protect-ApText "git merge-base exited $($ahead.ExitCode): $($ahead.StdErr.Trim())")) }
   Write-Error "autopilot worktree: $Path has diverged from origin/$Branch; leaving it alone." -ErrorAction Continue
@@ -76,7 +83,7 @@ function Invoke-ApWorktreePrepareCommand {
         return 5
       }
       $hard = Get-WtHardGit $admin $path
-      $status = Invoke-WtGit ($hard + @('status', '--porcelain', '--ignore-submodules=all')) -Worktree
+      $status = Invoke-WtGit ($hard + @('status', '--porcelain', '--ignore-submodules=all')) -AttrSource (Get-WtHeadSha $hard)
       if (([string]$status.StdOut).Trim()) {
         Write-Error "autopilot worktree: $path has uncommitted changes; leaving it alone." -ErrorAction Continue
         return 5
@@ -85,7 +92,7 @@ function Invoke-ApWorktreePrepareCommand {
         'fork' {
           [void](Invoke-WtGit ((Get-ApCloneGit $clone) + @('fetch', 'origin', "pull/$($full.Number)/head")))
           $sha = ([string](Invoke-WtGit ((Get-ApCloneGit $clone) + @('rev-parse', 'FETCH_HEAD'))).StdOut).Trim()   # FETCH_HEAD is per clone, so pin it
-          [void](Invoke-WtGit ($hard + @('reset', '--hard', $sha)) -Worktree)
+          [void](Invoke-WtGit ($hard + @('reset', '--hard', $sha)) -AttrSource $sha)
         }
         # Fast-forward only; a never-pushed branch or local commits ahead of origin are kept (F26).
         'branch' { $code = Update-WtBranch $clone $path $branch $hard; if ($code) { return $code } }
@@ -94,19 +101,19 @@ function Invoke-ApWorktreePrepareCommand {
       switch ($mode) {
         'fork' {
           [void](Invoke-WtGit ((Get-ApCloneGit $clone) + @('fetch', 'origin', "pull/$($full.Number)/head")))
-          [void](Invoke-WtGit ((Get-ApCloneGit $clone) + @('worktree', 'add', '--detach', $path, 'FETCH_HEAD')))
+          [void](Invoke-WtGit ((Get-ApCloneGit $clone) + @('worktree', 'add', '--detach', $path, 'FETCH_HEAD')) -AttrSource (Resolve-WtSha $clone 'FETCH_HEAD'))
         }
-        'detached' { [void](Invoke-WtGit ((Get-ApCloneGit $clone) + @('worktree', 'add', '--detach', $path, "origin/$default"))) }
+        'detached' { [void](Invoke-WtGit ((Get-ApCloneGit $clone) + @('worktree', 'add', '--detach', $path, "origin/$default")) -AttrSource (Resolve-WtSha $clone "origin/$default")) }
         default {
           if ($full.Kind -eq 'pr' -or (Test-WtRef $clone "refs/heads/$branch")) {
-            [void](Invoke-WtGit ((Get-ApCloneGit $clone) + @('worktree', 'add', $path, $branch)))
+            [void](Invoke-WtGit ((Get-ApCloneGit $clone) + @('worktree', 'add', $path, $branch)) -AttrSource (Resolve-WtSha $clone "refs/heads/$branch"))
             $admin = Get-WtAdminDir $clone $path
             if (-not $admin) { throw (New-ApError -Id 'ApWorktreeError' -Message "The new worktree $path is not registered by the clone.") }
             $code = Update-WtBranch $clone $path $branch (Get-WtHardGit $admin $path)   # an existing local branch may be stale
             if ($code) { return $code }
           }
-          elseif (Test-WtRef $clone "origin/$branch") { [void](Invoke-WtGit ((Get-ApCloneGit $clone) + @('worktree', 'add', '-b', $branch, $path, "origin/$branch"))) }
-          else { [void](Invoke-WtGit ((Get-ApCloneGit $clone) + @('worktree', 'add', '-b', $branch, $path, "origin/$default"))) }
+          elseif (Test-WtRef $clone "origin/$branch") { [void](Invoke-WtGit ((Get-ApCloneGit $clone) + @('worktree', 'add', '-b', $branch, $path, "origin/$branch")) -AttrSource (Resolve-WtSha $clone "origin/$branch")) }
+          else { [void](Invoke-WtGit ((Get-ApCloneGit $clone) + @('worktree', 'add', '-b', $branch, $path, "origin/$default")) -AttrSource (Resolve-WtSha $clone "origin/$default")) }
         }
       }
     }
