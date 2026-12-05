@@ -88,8 +88,16 @@ function Get-ApplyRulesetChange([string]$Repo, $Findings) {
   if (-not (Test-ApplyRulesetSame $payload $detail)) { return @{ Area = 'ruleset'; Action = 'update'; Repo = $Repo; To = $payload } }
 }
 
+# Same target, enforcement, branch conditions (as sets), no bypass actors, and the same rules.
 function Test-ApplyRulesetSame($Payload, $Detail) {
-  if ([string]$Detail.target -cne $Payload.target) { return $false }
+  if ([string]$Detail.target -cne $Payload.target -or [string]$Detail.enforcement -cne $Payload.enforcement) { return $false }
+  if (@($Detail.bypass_actors | Where-Object { $null -ne $_ }).Count -ne @($Payload.bypass_actors).Count) { return $false }
+  $ref = if ($Detail.conditions) { $Detail.conditions.ref_name } else { $null }
+  foreach ($k in 'include', 'exclude') {
+    $want = @($Payload.conditions.ref_name[$k] | Sort-Object -Unique -CaseSensitive)
+    $have = @($(if ($ref) { $ref.$k }) | Where-Object { $null -ne $_ } | ForEach-Object { [string]$_ } | Sort-Object -Unique -CaseSensitive)
+    if (($want -join "`n") -cne ($have -join "`n")) { return $false }
+  }
   $want = @($Payload.rules)
   $have = @($Detail.rules | Where-Object { $null -ne $_ })
   if ($have.Count -ne $want.Count) { return $false }
@@ -155,21 +163,22 @@ function Get-ApApplyPlan {
     $diffs.Add(@{ Name = $script:ApPromptFiles[$key]; Path = $path; Text = $text; Diff = (Get-ApplyTextDiff $path $text) })
   }
 
-  # Agent definitions: only files autopilot wrote (state managedAgentFiles) or new names are written.
+  # Agent definitions: the managed marker is the ownership signal (controller ruling). A missing file is created; a marked file is
+  # updated, or adopted into state managedAgentFiles (no write) when it already matches; an unmarked file is never touched.
   $agentsDir = Get-ApplyAgentsDir
   $managed = @($State['managedAgentFiles'] | ForEach-Object { [string]$_ })
+  $adopt = [System.Collections.Generic.List[string]]::new()
   foreach ($name in $prompts.Agents.Keys) {
     $path = Join-Path $agentsDir "$name.md"
     $text = [string]$prompts.Agents[$name]
     if (-not (Test-Path -LiteralPath $path)) { $changes.Add(@{ Area = 'agent-def'; Action = 'create'; Name = $name; Path = $path; Text = $text }); continue }
     $old = [IO.File]::ReadAllText($path)
-    if ($old -ceq $text) { continue }
     if (-not (Test-ApManagedAgentText $old)) {
       $findings.Add((New-ChangeFinding 'error' "agent:$name" "$path was not written by autopilot; rename your agent ``$name``, then run apply again."))
-    } elseif ($name -cnotin $managed) {
-      $findings.Add((New-ChangeFinding 'error' "agent:$name" "$path carries the autopilot marker but the state does not list it as written by autopilot; delete or rename it, then run apply again."))
-    } else {
+    } elseif ($old -cne $text) {
       $changes.Add(@{ Area = 'agent-def'; Action = 'update'; Name = $name; Path = $path; Text = $text })
+    } elseif ($name -cnotin $managed) {
+      $adopt.Add($name)
     }
   }
 
@@ -193,7 +202,7 @@ function Get-ApApplyPlan {
     if (Test-ApplyRunInProgress $Config) { $findings.Add((New-ChangeFinding 'warning' 'schedule' "The schedule is not changed: $script:ApRunInProgress.")) }
     else { $changes.Add($sched) }
   }
-  @{ Findings = $findings.ToArray(); Changes = $changes.ToArray(); PromptDiffs = $diffs.ToArray() }
+  @{ Findings = $findings.ToArray(); Changes = $changes.ToArray(); PromptDiffs = $diffs.ToArray(); AdoptAgents = $adopt.ToArray() }
 }
 
 # ---- printing ----
@@ -241,9 +250,39 @@ function Write-ApplyPlan($Plan) {
 
 # ---- executing ----
 
-# Runs the steps in $ApApplyOrder, records each Result in state, prints each finding. A failing step does not stop the others.
+# Apply's own state updates, kept apart from the state it read: a run may write the state meanwhile (`autopilot state audited`,
+# later paused and failure counters), so only these keys are merged into a fresh read just before saving.
+function New-ApplyStateDelta { @{ LogIssues = @{}; AgentFiles = [System.Collections.Generic.List[string]]::new(); Set = @{} } }
+
+function Merge-ApplyStateDelta([System.Collections.IDictionary]$State, $Delta) {
+  if ($Delta.LogIssues.Count) {
+    if ($State['logIssues'] -isnot [System.Collections.IDictionary]) { $State['logIssues'] = @{} }
+    foreach ($k in $Delta.LogIssues.Keys) { $State['logIssues'][$k] = $Delta.LogIssues[$k] }
+  }
+  if ($Delta.AgentFiles.Count) {
+    $State['managedAgentFiles'] = [string[]]@(@($State['managedAgentFiles']) + @($Delta.AgentFiles) | Where-Object { $_ } | ForEach-Object { [string]$_ } | Sort-Object -Unique)
+  }
+  foreach ($k in $Delta.Set.Keys) { $State[$k] = $Delta.Set[$k] }
+}
+
+function Test-ApplyStateDeltaEmpty($Delta) { -not ($Delta.LogIssues.Count -or $Delta.AgentFiles.Count -or $Delta.Set.Count) }
+
+# Re-reads the state and saves it with the delta merged in. Returns $false (after printing why) when that fails.
+function Save-ApplyStateDelta($Delta) {
+  try {
+    $fresh = Read-ApState
+    Merge-ApplyStateDelta $fresh $Delta
+    Save-ApState -State $fresh
+    $true
+  } catch {
+    Write-Error -Message (Protect-ApText "autopilot apply: saving the state failed: $($_.Exception.Message)") -ErrorAction Continue
+    $false
+  }
+}
+
+# Runs the steps in $ApApplyOrder, records each Result in the delta, prints each finding. A failing step does not stop the others.
 # Returns $true when no step reported an error.
-function Invoke-ApplyPlan($Plan, [System.Collections.IDictionary]$Config, [System.Collections.IDictionary]$State) {
+function Invoke-ApplyPlan($Plan, [System.Collections.IDictionary]$Config, $Delta) {
   $steps = @(@($Plan.Changes) + @($Plan.PromptDiffs | ForEach-Object { @{ Area = 'prompt'; Diff = $_ } }))
   $sorted = @($steps | Sort-Object -Stable { [array]::IndexOf($script:ApApplyOrder, [string]$_.Area) })
   $ok = $true
@@ -269,14 +308,11 @@ function Invoke-ApplyPlan($Plan, [System.Collections.IDictionary]$Config, [Syste
     }
     if ($null -eq $out.Result) { continue }
     switch ($step.Area) {
-      'log-issue' {
-        if ($State['logIssues'] -isnot [System.Collections.IDictionary]) { $State['logIssues'] = @{} }
-        $State['logIssues'][[string]$step.Repo] = $out.Result
-      }
-      'agent-def' { $State['managedAgentFiles'] = [string[]]@(@($State['managedAgentFiles']) + @($out.Result) | Where-Object { $_ } | Sort-Object -Unique) }
-      'claude-deny' { $State['managedDenyRules'] = [string[]]@($out.Result) }
-      'claude-allow' { $State['managedAllowRules'] = [string[]]@($out.Result) }
-      'schedule' { $State['schedule'] = $out.Result }
+      'log-issue' { $Delta.LogIssues[[string]$step.Repo] = $out.Result }
+      'agent-def' { $Delta.AgentFiles.Add([string]$out.Result) }
+      'claude-deny' { $Delta.Set['managedDenyRules'] = [string[]]@($out.Result) }
+      'claude-allow' { $Delta.Set['managedAllowRules'] = [string[]]@($out.Result) }
+      'schedule' { $Delta.Set['schedule'] = $out.Result }
     }
   }
   $ok
@@ -306,7 +342,10 @@ function Invoke-ApApply {
     Write-Error -Message 'autopilot apply: nothing was changed; fix the errors above, then run apply again.' -ErrorAction Continue
     return 1
   }
+  $delta = New-ApplyStateDelta
+  foreach ($name in @($plan.AdoptAgents)) { $delta.AgentFiles.Add($name) }   # marked files that already match: state only
   if (-not @($plan.Changes).Count -and -not @($plan.PromptDiffs).Count) {
+    if (-not (Test-ApplyStateDeltaEmpty $delta) -and -not (Save-ApplyStateDelta $delta)) { return 2 }
     Write-Host 'Nothing to change.'
     return 0
   }
@@ -322,11 +361,8 @@ function Invoke-ApApply {
     }
   }
   $ok = $false
-  try { $ok = Invoke-ApplyPlan $plan $config $state }
-  finally {
-    try { Save-ApState -State $state }
-    catch { $ok = $false; Write-Error -Message (Protect-ApText "autopilot apply: saving the state failed: $($_.Exception.Message)") -ErrorAction Continue }
-  }
+  try { $ok = Invoke-ApplyPlan $plan $config $delta }
+  finally { if (-not (Save-ApplyStateDelta $delta)) { $ok = $false } }
   if (-not $ok) { return 2 }
   Write-Host 'Applied.'
   0

@@ -253,6 +253,27 @@ Describe 'Invoke-ApApply' {
     (Read-ApState).logIssues['o/r'] | Should -Be 42
   }
 
+  It 'keeps what a concurrent run wrote to the state between plan and save, next to apply''s own updates' {
+    Mock Get-ApScheduleChange -ModuleName Autopilot -MockWith { @{ Area = 'schedule'; Action = 'create'; Id = 'dev.autopilot.run'; PlistPath = '/p'; Text = 'x'; Diff = '' } }
+    Mock Read-ApConfirm -ModuleName Autopilot -MockWith {
+      # `autopilot state audited` and a run's pause land while the owner reads the plan.
+      $s = Read-ApState
+      $s.lastAudit = @{ 'o/r' = '2026-12-05T10:00:00Z' }
+      $s.paused = $true
+      Save-ApState -State $s
+      $true
+    }
+    @(Invoke-ApApply 6>$null)[-1] | Should -Be 0
+    $s = Read-ApState
+    $s.lastAudit['o/r'] | Should -Be '2026-12-05T10:00:00Z'
+    $s.paused | Should -BeTrue
+    $s.logIssues['o/r'] | Should -Be 42
+    $s.schedule.Id | Should -Be 'dev.autopilot.run'
+    @($s.managedAgentFiles).Count | Should -Be 6
+    @($s.managedDenyRules).Count | Should -BeGreaterThan 0
+    @($s.managedAllowRules).Count | Should -BeGreaterThan 0
+  }
+
   It 'creates the bodies folder with mode 700' {
     @(Invoke-ApApply -Yes 6>$null)[-1] | Should -Be 0
     $bodies = Join-Path $script:ws '.autopilot-bodies'
@@ -322,14 +343,40 @@ Describe 'Get-ApApplyPlan' {
       Get-Content $planner -Raw | Should -Be "---`nname: planner`n---`nmine`n"
     }
 
-    It 'a file with the marker that state does not list is an error finding, not a write' {
+    It 'an identical marked file that state does not list is adopted into managedAgentFiles with no write' {
+      @(Invoke-ApApply -Yes 6>$null)[-1] | Should -Be 0
+      Set-LabelsExist
+      $s = Read-ApState
+      $s.managedAgentFiles = @('explorer', 'implementer', 'implementer-escalation', 'knowledge', 'reviewer')   # planner forgotten
+      Save-ApState -State $s
+      $plan = Plan
+      @($plan.Changes | Where-Object Area -eq 'agent-def').Count | Should -Be 0
+      @($plan.Findings).Count | Should -Be 0
+      @($plan.AdoptAgents) | Should -Be @('planner')
+      Mock Invoke-ApChange -ModuleName Autopilot -MockWith { throw 'no change expected' }
+      $planner = Join-Path $script:claudeDir 'agents/planner.md'
+      [IO.File]::SetLastWriteTimeUtc($planner, [datetime]::new(2026, 1, 1, 0, 0, 0, [DateTimeKind]::Utc))
+      $out = @(Invoke-ApApply 6>&1)
+      $out[-1] | Should -Be 0
+      ($out -join "`n") | Should -Match 'Nothing to change'
+      Should -Invoke Invoke-ApChange -ModuleName Autopilot -Times 0 -Exactly
+      @((Read-ApState).managedAgentFiles) | Should -Contain 'planner'
+      [IO.File]::GetLastWriteTimeUtc($planner) | Should -Be ([datetime]::new(2026, 1, 1, 0, 0, 0, [DateTimeKind]::Utc))
+    }
+
+    It 'a differing marked file that state does not list gets one agent-def update' {
       $p = New-ApPrompts -Config (Read-ApConfig -Path (Get-ApPaths).Config)
       $planner = Join-Path $script:claudeDir 'agents/planner.md'
       New-Item -ItemType Directory -Path (Split-Path $planner) -Force | Out-Null
       Set-Content $planner ($p.Agents['planner'] + 'edited')
       $plan = Plan
-      @($plan.Changes | Where-Object { $_.Area -eq 'agent-def' -and $_.Name -eq 'planner' }).Count | Should -Be 0
-      @($plan.Findings | Where-Object { $_.Level -eq 'error' -and $_.Path -eq 'agent:planner' }).Count | Should -Be 1
+      $c = @($plan.Changes | Where-Object { $_.Area -eq 'agent-def' -and $_.Name -eq 'planner' })
+      $c.Count | Should -Be 1
+      $c[0].Action | Should -Be 'update'
+      @($plan.Findings | Where-Object Level -eq 'error').Count | Should -Be 0
+      @(Invoke-ApApply -Yes 6>$null)[-1] | Should -Be 0
+      [IO.File]::ReadAllText($planner) | Should -BeExactly $p.Agents['planner']
+      @((Read-ApState).managedAgentFiles) | Should -Contain 'planner'
     }
   }
 
@@ -362,6 +409,22 @@ Describe 'Get-ApApplyPlan' {
       $script:rulesets = '[[{"id":7,"name":"autopilot: protect main"}]]'
       $have = Get-ApRulesetPayload
       $have.rules[2].parameters.required_approving_review_count = 1
+      $script:ruleset = ConvertTo-Json -InputObject $have -Depth 10
+      $c = @((Plan).Changes | Where-Object Area -eq 'ruleset')
+      $c.Count | Should -Be 1
+      $c[0].Action | Should -Be 'update'
+    }
+    It 'plans an update when the ruleset is <What>' -ForEach @(
+      @{ What = 'disabled'; Edit = { param($h) $h.enforcement = 'disabled' } }
+      @{ What = 'in evaluate mode'; Edit = { param($h) $h.enforcement = 'evaluate' } }
+      @{ What = 'given a bypass actor'; Edit = { param($h) $h.bypass_actors = @(@{ actor_id = 5; actor_type = 'RepositoryRole'; bypass_mode = 'always' }) } }
+      @{ What = 'retargeted to another branch'; Edit = { param($h) $h.conditions.ref_name.include = @('refs/heads/release') } }
+      @{ What = 'given an exclude'; Edit = { param($h) $h.conditions.ref_name.exclude = @('refs/heads/main') } }
+    ) {
+      New-World "enforcement:`n  protect_main_on_github: true`n"
+      $script:rulesets = '[[{"id":7,"name":"autopilot: protect main"}]]'
+      $have = Get-ApRulesetPayload
+      & $Edit $have
       $script:ruleset = ConvertTo-Json -InputObject $have -Depth 10
       $c = @((Plan).Changes | Where-Object Area -eq 'ruleset')
       $c.Count | Should -Be 1
