@@ -127,6 +127,8 @@ Describe 'Get-ApRepoSnapshot' {
       ($cm | Where-Object { $_.Kind -eq 'review' -and $_.IsAgentReview }).Author | Should -Be 'octo'
       ($cm | Where-Object { $_.Body -eq 'looks good' }).IsAgentNote | Should -BeFalse
       @($cm | Where-Object { $_.Kind -eq 'inline' -and $_.IsAgentNote }).Count | Should -Be 1
+      ($cm | Where-Object { $_.Body -eq 'looks good' }).Url | Should -Be 'https://github.com/o/r/pull/7#issuecomment-601'
+      ($cm | Where-Object { $_.Body -eq 'inline one' }).Url | Should -Be 'https://github.com/o/r/pull/7#discussion_r701'
     }
     It 'reads every page of inline comments' {
       Should -Invoke Invoke-ApExternalJson -ModuleName Autopilot -ParameterFilter { ($Arguments -join ' ') -eq 'api --paginate --slurp repos/o/r/pulls/7/comments' }
@@ -174,6 +176,7 @@ Describe 'Get-ApRepoSnapshot' {
       $i.Author | Should -Be 'owner'
       $i.Labels | Should -Contain 'agent:planned'
       $i.Comments[0].Kind | Should -Be 'comment'
+      $i.Comments[0].Url | Should -Be 'https://github.com/o/r/issues/12#issuecomment-501'
       $i.Comments[0].IsAgentNote | Should -BeTrue
       $i.Comments[0].NoteAttrs.plan | Should -Be 'invalid'
       $script:S.Issues[1].Comments.Count | Should -Be 0

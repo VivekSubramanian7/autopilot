@@ -5,8 +5,8 @@ BeforeAll {
   $script:cfg.sandbox.test = 'npm test'
   $script:cfg.sandbox.setup = 'npm ci'
 
-  function script:New-Comment($Author, $Body, $At, $Kind = 'comment') {
-    & $script:mod { param($a, $b, $t, $k) ConvertTo-GhComment $a $b $t $k } $Author $Body $At $Kind
+  function script:New-Comment($Author, $Body, $At, $Kind = 'comment', $Url = '') {
+    & $script:mod { param($a, $b, $t, $k, $u) ConvertTo-GhComment $a $b $t $k $u } $Author $Body $At $Kind $Url
   }
   function script:New-Snap($Extra) {
     $s = @{
@@ -103,7 +103,7 @@ stories:
           Labels = [string[]]@('agent', 'agent:planned'); CreatedAt = '2026-12-03T08:00:00Z'; UpdatedAt = '2026-12-03T09:00:00Z'
           Comments = @(
             (New-Comment 'maria' 'Seen on EUR orders only.' '2026-12-03T08:30:00Z')
-            (New-Comment 'planner' $script:planBody '2026-12-03T09:00:00Z')
+            (New-Comment 'planner' $script:planBody '2026-12-03T09:00:00Z' 'comment' 'https://github.com/o/r/issues/12#issuecomment-900')
             (New-Comment 'agent-bot' "<!-- autopilot:note story=s1 result=failed -->`nThe first attempt rounded in the wrong place." '2026-12-03T10:00:00Z')
             (New-Comment 'agent-bot' "<!-- autopilot:note story=s2 result=done -->`nUnrelated story." '2026-12-03T10:30:00Z')
           )
@@ -205,8 +205,15 @@ Describe 'ConvertTo-ApBrief content' {
     $b = ConvertTo-ApBrief -Item $item -Snapshot $s.Snapshot -CiLog '' -WorkspacePath '/ws' -RepoConfig $script:cfg
     $b | Should -Match '## Linked issue'
     $b | Should -Match 'o/r#12: Totals are off by a cent'
+    $b | Should -Match 'Plan comment: https://github.com/o/r/issues/12#issuecomment-900 \(by planner at 2026-12-03T09:00:00Z\)'
     $b | Should -Match 'docs/features/billing\.md'
     $b | Should -Not -Match 'docs/features/shipping\.md'
     $b | Should -Match 'wrong place'   # the story's earlier note on the issue
+  }
+  It 'gives the reason when the failing log is gone' {
+    $i = Get-GoldenInput 'pr'
+    $i.Item.CiLogNote = 'GitHub no longer has the log of run 123 (not found or expired).'
+    $b = ConvertTo-ApBrief -Item $i.Item -Snapshot $i.Snapshot -CiLog '' -WorkspacePath $i.Workspace -RepoConfig $script:cfg
+    $b | Should -Match 'No log excerpt is available\. GitHub no longer has the log of run 123'
   }
 }

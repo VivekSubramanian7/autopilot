@@ -11,7 +11,7 @@
  "comments":[
   {"author":{"login":"octo"},"body":"<!-- autopilot:note story=s1 result=failed -->\nit broke","createdAt":"2026-12-01T11:00:00Z"},
   {"author":{"login":"octo"},"body":"<!-- autopilot:summary -->\nrun summary","createdAt":"2026-12-01T12:00:00Z"},
-  {"author":{"login":"human"},"body":"looks good","createdAt":"2026-12-01T13:00:00Z"}],
+  {"author":{"login":"human"},"body":"looks good","createdAt":"2026-12-01T13:00:00Z","url":"https://github.com/o/r/pull/7#issuecomment-601"}],
  "reviews":[
   {"author":{"login":"octo"},"body":"<!-- autopilot:review -->\nnits","submittedAt":"2026-12-02T08:00:00Z"},
   {"author":{"login":"human"},"body":"please change","submittedAt":"2026-12-02T08:30:00Z"}],

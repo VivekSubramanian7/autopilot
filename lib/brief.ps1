@@ -96,7 +96,7 @@ function ConvertTo-ApBrief {
     $plan = Get-ApIssuePlan $linkedIssue
     $sections.Add("## Linked issue`n`n$repo#$($linkedIssue.Number): $($linkedIssue.Title)`n" +
       "https://github.com/$repo/issues/$($linkedIssue.Number)`n`n" +
-      "Plan comment: the newest comment on that issue that starts with <!-- autopilot:plan --> (by $($plan.CommentAuthor) at $($plan.CreatedAt)).")
+      "Plan comment: $(if ($plan.Url) { $plan.Url } else { "the newest comment on that issue that starts with <!-- autopilot:plan -->" }) (by $($plan.CommentAuthor) at $($plan.CreatedAt)).")
   }
 
   # 7. Conversation: everything said on the item except agent notes, which have their own section. A story brief already
@@ -131,7 +131,7 @@ function ConvertTo-ApBrief {
       $fence = '````'
       $text += "`nLast $([Math]::Min(200, $logLines.Count)) lines of the failed log:`n`n${fence}text`n$((@($logLines | Select-Object -Last 200)) -join "`n")`n$fence"
     } else {
-      $text += "`nNo log excerpt is available."
+      $text += "`nNo log excerpt is available.$(if ($Item['CiLogNote']) { " $($Item['CiLogNote'])" })"
     }
     $sections.Add($text.TrimEnd())
   }

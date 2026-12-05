@@ -86,7 +86,7 @@ Describe 'Invoke-ApQueueCommand' {
     $item = $j.items[0]
     $item.brief | Should -Be (Join-Path (Join-Path (Get-ApPaths).Runs $j.runId) 'o__r#7.md')
     (Get-Content $item.brief -Raw) | Should -Match '^# o/r#7: PR 7'
-    $item.worktree | Should -Be (Join-Path '/ws' 'o__r/.wt/feature-p7')
+    $item.worktree | Should -Be (Join-Path '/ws' 'o__r/.wt/pr-7')
     $item.model | Should -Be 'opus'
     $file = Get-Content (Join-Path (Join-Path (Get-ApPaths).Runs $j.runId) 'queue-work.json') -Raw | ConvertFrom-Json
     $file.items[0].number | Should -Be 7
@@ -100,6 +100,35 @@ Describe 'Invoke-ApQueueCommand' {
       $Name -eq 'gh' -and ($Arguments -join ' ') -like 'run view 123 --log-failed*'
     }
     (Get-Content $j.items[0].brief -Raw) | Should -Match 'failed step'
+  }
+
+  It 'exits 2, writing nothing, when gh run view fails for a reason other than a missing log' {
+    Set-Snap (New-Snap @{ PullRequests = @(New-Pr 7 @(@{ Name = 'unit'; Conclusion = 'FAILURE'; DetailsUrl = 'https://github.com/o/r/actions/runs/123/job/4' })) })
+    Mock Invoke-ApExternal { [pscustomobject]@{ ExitCode = 1; StdOut = ''; StdErr = 'To get started with GitHub CLI, please run:  gh auth login' } } -ModuleName Autopilot
+    $r = Invoke-Queue @{ Json = $true }
+    $r.Code | Should -Be 2
+    $r.Out.Count | Should -Be 0
+    ($r.Err | Out-String) | Should -Match 'gh auth login'
+  }
+
+  It 'says why there is no excerpt when the log has expired' {
+    Set-Snap (New-Snap @{ PullRequests = @(New-Pr 7 @(@{ Name = 'unit'; Conclusion = 'FAILURE'; DetailsUrl = 'https://github.com/o/r/actions/runs/123/job/4' })) })
+    Mock Invoke-ApExternal { [pscustomobject]@{ ExitCode = 1; StdOut = ''; StdErr = 'failed to get run log: HTTP 410: Gone (log has expired)' } } -ModuleName Autopilot
+    $r = Invoke-Queue @{ Json = $true }
+    $r.Code | Should -Be 0
+    $j = ($r.Out -join "`
+") | ConvertFrom-Json
+    (Get-Content $j.items[0].brief -Raw) | Should -Match 'No log excerpt is available\. GitHub no longer has the log of run 123'
+  }
+
+  It 'leaves no run folder, Runs/current or files behind when briefing fails' {
+    Set-Snap (New-Snap @{ PullRequests = @((New-Pr 6), (New-Pr 7 @(@{ Name = 'unit'; Conclusion = 'FAILURE'; DetailsUrl = 'https://github.com/o/r/actions/runs/123/job/4' }))) })
+    Mock Invoke-ApExternal { throw (New-ApError -Id 'ApExternalError' -Message 'network down') } -ModuleName Autopilot
+    $r = Invoke-Queue @{ Json = $true }
+    $r.Code | Should -Be 2
+    $r.Out.Count | Should -Be 0
+    Test-Path (Join-Path (Get-ApPaths).Runs 'current') | Should -BeFalse
+    Test-Path (Get-ApPaths).Runs | Should -BeFalse
   }
 
   It 'exits 2 with the error on stderr and nothing on stdout when a snapshot fails' {

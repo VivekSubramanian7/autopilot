@@ -44,3 +44,17 @@ function Get-ApItemBranch {
     default { "_detached-$RunId-$($Item['Index'])" }
   }
 }
+
+# The folder under .wt/ for an item. Only a story (or its PR) owns a branch-named folder; any other PR gets pr-<n>, because
+# a fork's head ref can repeat (patch-1) or imitate a story branch. Plan and audit items keep their detached folder name.
+function Get-ApItemFolder {
+  [CmdletBinding()]
+  [OutputType([string])]
+  param(
+    [Parameter(Mandatory)][System.Collections.IDictionary]$Item,
+    [Parameter(Mandatory)][System.Collections.IDictionary]$Config,
+    [Parameter(Mandatory)][string]$RunId
+  )
+  if ($Item['Kind'] -eq 'pr' -and -not [string]$Item['StoryId']) { return "pr-$($Item['Number'])" }
+  Get-ApItemBranch -Item $Item -Config $Config -RunId $RunId
+}

@@ -34,12 +34,13 @@ function ConvertTo-GhNoteAttr([string]$Body) {
 }
 
 function ConvertTo-GhComment {
-  param($Author, [string]$Body, $CreatedAt, [ValidateSet('comment', 'review', 'inline')][string]$Kind)
+  param($Author, [string]$Body, $CreatedAt, [ValidateSet('comment', 'review', 'inline')][string]$Kind, [string]$Url = '')
   $Body = [string]$Body
   @{
     Author        = $Author
     Body          = $Body
     CreatedAt     = [string]$CreatedAt
+    Url           = $Url
     Kind          = $Kind
     IsAgentNote   = [bool]($Body -match '^\s*<!--\s*autopilot:note\b')
     NoteAttrs     = (ConvertTo-GhNoteAttr $Body)
@@ -77,9 +78,9 @@ function Get-GhPullRequest {
   }
 
   $comments = [System.Collections.Generic.List[object]]::new()
-  foreach ($c in @($pr.comments)) { $comments.Add((ConvertTo-GhComment (Get-GhLogin $c.author) $c.body $c.createdAt 'comment')) }
-  foreach ($r in @($pr.reviews)) { $comments.Add((ConvertTo-GhComment (Get-GhLogin $r.author) $r.body $r.submittedAt 'review')) }
-  foreach ($c in @(Expand-GhPage $inline)) { $comments.Add((ConvertTo-GhComment (Get-GhLogin $c.user) $c.body $c.created_at 'inline')) }
+  foreach ($c in @($pr.comments)) { $comments.Add((ConvertTo-GhComment (Get-GhLogin $c.author) $c.body $c.createdAt 'comment' ([string]$c.url))) }
+  foreach ($r in @($pr.reviews)) { $comments.Add((ConvertTo-GhComment (Get-GhLogin $r.author) $r.body $r.submittedAt 'review' ([string]$r.url))) }
+  foreach ($c in @(Expand-GhPage $inline)) { $comments.Add((ConvertTo-GhComment (Get-GhLogin $c.user) $c.body $c.created_at 'inline' ([string]$c.html_url))) }
 
   @{
     Number            = [int]$pr.number
@@ -146,7 +147,7 @@ function Get-ApRepoSnapshot {
         Labels    = [string[]]@(@($_.labels) | ForEach-Object { $_.name })
         CreatedAt = [string]$_.createdAt
         UpdatedAt = [string]$_.updatedAt
-        Comments  = @(@($_.comments) | ForEach-Object { ConvertTo-GhComment (Get-GhLogin $_.author) $_.body $_.createdAt 'comment' })
+        Comments  = @(@($_.comments) | ForEach-Object { ConvertTo-GhComment (Get-GhLogin $_.author) $_.body $_.createdAt 'comment' ([string]$_.url) })
       }
     })
 

@@ -49,7 +49,7 @@ function ConvertFrom-ApPlanStory($Raw, [int]$Index, [System.Collections.Generic.
 # Takes the newest comment whose body starts with the plan marker. Never throws.
 function Get-ApPlanFromComments {
   param([Parameter(Mandatory)][AllowEmptyCollection()][array]$Comments)
-  $result = @{ Found = $false; CommentAuthor = $null; CreatedAt = $null; Stories = @(); Errors = @() }
+  $result = @{ Found = $false; CommentAuthor = $null; CreatedAt = $null; Url = ''; Stories = @(); Errors = @() }
   try {
     $best = $null; $bestTime = [datetime]::MinValue
     foreach ($c in $Comments) {
@@ -62,6 +62,7 @@ function Get-ApPlanFromComments {
     $result.Found = $true
     $result.CommentAuthor = Get-ApMapValue $best 'Author'
     $result.CreatedAt = Get-ApMapValue $best 'CreatedAt'
+    $result.Url = [string](Get-ApMapValue $best 'Url')
 
     $errors = [System.Collections.Generic.List[hashtable]]::new()
     $fences = [regex]::Matches([string]$best.Body, '(?ms)^[ \t]*```ya?ml[ \t]*\r?\n(.*?)\r?\n?[ \t]*```[ \t]*$')
