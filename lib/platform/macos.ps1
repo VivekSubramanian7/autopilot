@@ -474,8 +474,10 @@ function Get-ApPlatformDoctorRows {
   Invoke-ApDoctorProbe 'The agent user is logged in' {
     New-ApDoctorRow 'The agent user is logged in' (Test-ApLoginSession) 'Keep `agent` logged in with fast user switching.'
   }
-  foreach ($path in (Get-ApPaths).Toolkit, (Get-ApPlatformPaths).LauncherPath) {
-    Invoke-ApDoctorProbe "$path is owned by root" {
+  $where = [ordered]@{ 'The toolkit folder' = { (Get-ApPaths).Toolkit }; 'The launcher' = { (Get-ApPlatformPaths).LauncherPath } }
+  foreach ($what in $where.Keys) {
+    Invoke-ApDoctorProbe "$what is owned by root" {   # the path is resolved inside the probe, so a failure costs one row
+      $path = [string](& $where[$what])
       $owner = Get-MacFileOwner $path
       New-ApDoctorRow "$path is owned by root" ($owner -ceq 'root') "It is owned by '$owner'. Run install.sh again as an admin."
     }

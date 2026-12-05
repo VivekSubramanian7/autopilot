@@ -256,11 +256,80 @@ Describe 'autopilot doctor' {
     Doctor | Should -Be 1
   }
 
-  It 'deny rules not honoured: enforcement is prompt-only; no model pinning: agents run on the run lead model' {
+  It 'deny rules not honoured and no model pinning (spike pending): two ! warning rows, exit 0' {
     $script:defaults.DenyRulesHonoured = $false
     $script:defaults.ModelPinning = $false
+    (Row 'Deny rules*').Level | Should -Be 'warning'
     (Row 'Deny rules*').Hint | Should -Match 'prompt-only'
+    (Row 'Model pinning*').Level | Should -Be 'warning'
     (Row 'Model pinning*').Hint | Should -Match "run lead's model"
+    Doctor | Should -Be 0
+    $script:text | Should -Match '(?m)^! Deny rules are honoured by headless Claude'
+    $script:text | Should -Match '(?m)^! Model pinning works for agents'
+  }
+
+  It 'platform defaults that throw: one not-OK row, the spike rows show not OK, the rest still runs' {
+    Mock Get-ApPlatformDefaults -ModuleName Autopilot -MockWith { throw 'defaults broke' }
+    $rows = Rows
+    @($rows | Where-Object { $_.Check -eq 'The platform defaults can be read' -and -not $_.Ok }).Count | Should -Be 1
+    @($rows | Where-Object { $_.Check -like 'Deny rules*' -and -not $_.Ok }).Count | Should -Be 1
+    @($rows | Where-Object { $_.Check -eq 'The Docker host runs' }).Count | Should -Be 1
+  }
+
+  It 'an invalid stale_after: the config row is not OK, the other rows are still produced, exit 1' {
+    $script:cfg.stale_after = '2x'
+    $r = Row 'o/r: the config can be used'
+    $r.Ok | Should -BeFalse
+    $r.Hint | Should -Match 'Invalid duration'
+    @(Row 'The Docker host runs').Count | Should -Be 1
+    @(Row 'The agent user is logged in').Count | Should -Be 1
+    @(Row 'The config is valid').Count | Should -Be 1
+    Doctor | Should -Be 1
+  }
+
+  It 'a broken models section does not stop the report' {
+    $script:cfg.models = 'oops'
+    (Row 'The config has a models section').Ok | Should -BeFalse
+    @(Row 'The Docker host runs').Count | Should -Be 1
+  }
+
+  It 'a missing config: the config row is not OK, and the Docker, toolkit and platform rows are still there' {
+    Remove-Item -LiteralPath $script:paths.Config
+    (Row 'The config exists').Ok | Should -BeFalse
+    (Row 'The Docker host runs').Ok | Should -BeTrue
+    (Row 'The agent cannot change the toolkit').Ok | Should -BeTrue
+    (Row 'Deny rules*').Ok | Should -BeTrue
+    (Row 'LaunchAgent dev.autopilot.run is loaded').Ok | Should -BeTrue
+    (Row 'The agent user is logged in').Ok | Should -BeTrue
+    Doctor | Should -Be 1
+  }
+
+  It '-Quick (Ask Claude): no sandbox build and no gh label lists' {
+    $text = Get-ApDoctorText -Now $script:Now -Quick
+    $text | Should -Match 'The Docker host runs'
+    Should -Invoke Invoke-ApSandboxBuild -ModuleName Autopilot -Times 0 -Exactly
+    Should -Invoke Invoke-GhJson -ModuleName Autopilot -Times 0 -Exactly
+    $text | Should -Not -Match 'agent:failed'
+  }
+
+  It 'a leftover .doctor-probe in the toolkit: not OK with the remove hint, and the file is kept' {
+    [IO.File]::SetUnixFileMode($script:toolkit, [IO.UnixFileMode]'UserRead, UserWrite, UserExecute')
+    $left = Join-Path $script:toolkit '.doctor-probe'
+    Set-Content -LiteralPath $left 'old'
+    $r = Row 'The agent cannot change the toolkit'
+    $r.Ok | Should -BeFalse
+    $r.Hint | Should -Match ([regex]::Escape("Remove $left; it shows the folder was writable"))
+    Get-Content -LiteralPath $left | Should -Be 'old'
+  }
+
+  It 'macOS rows: a throwing launcher path costs only the launcher row' {
+    Mock Get-ApPlatformPaths -ModuleName Autopilot -MockWith { throw 'no platform paths' }
+    $rows = @(Get-ApPlatformDoctorRows -Config $script:cfg -State $script:state)
+    $l = @($rows | Where-Object { $_.Check -eq 'The launcher is owned by root' })[0]
+    $l.Ok | Should -BeFalse
+    $l.Hint | Should -Match 'no platform paths'
+    @($rows | Where-Object { $_.Check -eq "$script:toolkit is owned by root" -and $_.Ok }).Count | Should -Be 1
+    @($rows | Where-Object { $_.Check -eq "The agent's shell cannot reach the Docker socket" }).Count | Should -Be 1
   }
 
   It 'an out-of-date agent definition: not OK with the apply hint' {

@@ -77,8 +77,9 @@ function Invoke-ApStep {
       elseif ($choice -eq 'Skip') { return 'skipped-by-user' }
       elseif ($choice -eq 'Ask Claude') {
         try {
-          # A doctor failure never blocks help: the context then goes without the doctor output.
-          $doctor = try { Get-ApDoctorText } catch { '' }
+          # The quick doctor (no sandbox build, no gh label lists): help starts in seconds. A doctor failure never blocks
+          # help: the context then goes without the doctor output.
+          $doctor = try { Get-ApDoctorText -Quick } catch { '' }
           $ctx = New-ApHelpContext -Step $Step -ErrorText $err -DoctorText $doctor
           Invoke-ApClaudeHelp -ContextPath $ctx
         } catch {

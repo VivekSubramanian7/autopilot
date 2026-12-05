@@ -81,7 +81,7 @@ Describe 'Invoke-ApStep' {
     Mock Read-ApChoice -ModuleName Autopilot -MockWith { $script:n++; if ($script:n -eq 1) { 'Ask Claude' } else { 'Skip' } }
     Mock Invoke-ApClaudeHelp -ModuleName Autopilot -MockWith { $script:helpText = [IO.File]::ReadAllText($ContextPath) }
     Invoke-ApStep -Step (New-TestStep @{ Do = { throw 'boom' } }) -ClaudeAvailable | Should -Be 'skipped-by-user'
-    Should -Invoke Get-ApDoctorText -ModuleName Autopilot -Times 1 -Exactly
+    Should -Invoke Get-ApDoctorText -ModuleName Autopilot -Times 1 -Exactly -ParameterFilter { $Quick }
     $script:helpText | Should -Match '(?ms)## Doctor output\s+doctor says: ✗ The Docker host runs'
   }
   It 'still starts Claude help when doctor itself fails (empty doctor output)' {
