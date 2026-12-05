@@ -188,3 +188,19 @@ Describe 'Invoke-ApEditFile' -Skip:(-not $IsMacOS) {
     Should -Invoke Write-Host -ModuleName Autopilot -ParameterFilter { "$Object" -like 'Save, then quit TextEdit*' }
   }
 }
+
+Describe 'I3: Get-ApPlatformPaths does not follow the caller''s HOME' -Skip:(-not $IsMacOS) {
+  It 'resolves the data dir, the Claude settings and the default workspace from the user database' {
+    $me = ([string](Invoke-ApExternal -Name '/usr/bin/id' -Arguments @('-un')).StdOut).Trim()
+    $realHome = (([string](Invoke-ApExternal -Name '/usr/bin/dscl' -Arguments @('.', '-read', "/Users/$me", 'NFSHomeDirectory')).StdOut) -replace '^NFSHomeDirectory:\s*', '').Trim()
+    $fake = Join-Path $TestDrive 'evil-home'
+    New-Item -ItemType Directory -Path $fake -Force | Out-Null
+    $psd = Join-Path $PSScriptRoot '../Autopilot.psd1'
+    $code = "Import-Module '$psd'; `$p = Get-ApPlatformPaths; `$p.DataDir; `$p.ClaudeSettingsPath; `$p.DefaultWorkspace; (Get-ApDockerContext).Socket"
+    $pwsh = (Get-Process -Id $PID).Path
+    $r = Invoke-ApExternal -Name $pwsh -Arguments @('-NoProfile', '-Command', $code) -Environment @{ HOME = $fake; AUTOPILOT_HOME = '' }
+    $r.ExitCode | Should -Be 0 -Because $r.StdErr
+    $out = @(([string]$r.StdOut) -split "`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+    $out | Should -Be @("$realHome/.autopilot", "$realHome/.claude/settings.json", "$realHome/agent/repos", "$realHome/.colima/default/docker.sock")
+  }
+}

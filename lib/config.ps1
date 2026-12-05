@@ -155,7 +155,9 @@ function Read-ApConfig {
 
   if ($config['workspace'] -is [string] -and $config['workspace'] -match '^~(?:[\\/]|$)') {
     $rest = $config['workspace'].Substring(1).TrimStart('/', '\')
-    $config['workspace'] = if ($rest) { Join-Path $HOME $rest } else { $HOME }
+    $h = (Get-ApPlatformPaths).UserHome   # I3: the user database's home, not HOME (absent in a test double)
+    if (-not $h) { $h = $HOME }
+    $config['workspace'] = if ($rest) { Join-Path $h $rest } else { $h }
   }
 
   if ($config['sandbox'] -is [System.Collections.IDictionary] -and $config['sandbox']['agent_shell'] -is [string] -and $config['sandbox']['agent_shell'] -ceq 'auto') {

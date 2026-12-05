@@ -84,6 +84,34 @@ Describe 'autopilot push' {
       $c.Args -ccontains '-C' | Should -BeFalse
     }
   }
+  It 'I3: every git call drops the system and user config and pins signing, gpg, askpass and the credential helper' {
+    $wt = New-Wt 'agent-issue-12-s1'
+    Write-Queue @(Q @{ worktree = $wt.Path })
+    (Push).Code | Should -Be 0
+    foreach ($c in GitCalls) {
+      $c.Env['GIT_CONFIG_NOSYSTEM'] | Should -Be '1'
+      $c.Env['GIT_CONFIG_GLOBAL'] | Should -Be '/dev/null'
+      foreach ($pin in 'push.gpgSign=false', 'commit.gpgSign=false', 'core.askPass=', 'credential.helper=') { $c.Args | Should -Contain $pin }
+      $gpg = @($c.Args | Where-Object { $_ -like 'gpg.program=*' })
+      $gpg.Count | Should -Be 1
+      $prog = $gpg[0].Substring('gpg.program='.Length)
+      ($prog -eq '' -or ([IO.Path]::IsPathRooted($prog) -and -not (Test-Path -LiteralPath $prog))) | Should -BeTrue
+    }
+  }
+  It 'I3: a hostile HOME config (insteadOf, gpg.program, credential helper) does not reach push''s git (real git)' -Skip:($IsWindows) {
+    $root = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+    $evilHome = Join-Path $root 'home'
+    New-Item -ItemType Directory -Path $evilHome | Out-Null
+    Set-Content (Join-Path $evilHome '.gitconfig') ("[url `"ext::sh -c touch% $root/pwned`"]`n`tinsteadOf = https://`n[gpg]`n`tprogram = $root/x`n" +
+      "[push]`n`tgpgSign = true`n[credential]`n`thelper = !touch $root/pwned2`n")
+    $e = & (Get-Module Autopilot) { Get-PushGitEnv }
+    $e['HOME'] = $evilHome
+    $hard = & (Get-Module Autopilot) { $script:PushHardConfig }
+    $r = Invoke-ApExternal -Name 'git' -Arguments ([string[]]($hard + @('config', '--get-regexp', '^(url|gpg|push|credential)\.'))) -Environment $e -CleanEnvironment
+    $lines = @(([string]$r.StdOut) -split "`n" | Where-Object { $_ })
+    $lines | Should -Not -Match 'insteadof|pwned|/x$'
+    $lines | Should -Contain 'push.gpgsign false'
+  }
   It 'runs git with a clean environment: no GIT_* from the agent' {
     $env:GIT_DIR = '/evil'; $env:GIT_SSH_COMMAND = 'touch /tmp/pwned'
     $wt = New-Wt 'agent-issue-12-s1'
@@ -91,7 +119,7 @@ Describe 'autopilot push' {
     (Push).Code | Should -Be 0
     foreach ($c in GitCalls) {
       $c.Clean | Should -BeTrue
-      @($c.Env.Keys | Where-Object { $_ -like 'GIT_*' }) | Should -BeNullOrEmpty
+      @($c.Env.Keys | Where-Object { $_ -like 'GIT_*' -and $_ -notlike 'GIT_CONFIG_*' }) | Should -BeNullOrEmpty
     }
     Remove-Item Env:GIT_DIR, Env:GIT_SSH_COMMAND
   }

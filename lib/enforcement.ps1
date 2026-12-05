@@ -163,7 +163,11 @@ function Get-ApRulesetPayload {
 # ~-expanded real path of a path or glob (pre-flight F36: Seatbelt matches canonical paths, so /var/... becomes /private/var/...).
 # The part before the first wildcard is resolved through its deepest existing folder; the rest is kept as written.
 function Resolve-EnfSandboxPath([string]$Path) {
-  if ($Path -match '^~(?:/|$)') { $Path = $HOME.TrimEnd('/') + $Path.Substring(1) }
+  if ($Path -match '^~(?:/|$)') {
+    $h = (Get-ApPlatformPaths).UserHome   # I3: the user database's home, not HOME (absent in an older adapter or a test double)
+    if (-not $h) { $h = $HOME }
+    $Path = $h.TrimEnd('/') + $Path.Substring(1)
+  }
   $parts = $Path.TrimEnd('/') -split '/'
   $wild = 0
   while ($wild -lt $parts.Count -and $parts[$wild] -notmatch '[*?\[]') { $wild++ }

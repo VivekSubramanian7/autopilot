@@ -174,10 +174,29 @@ Describe 'install.sh launcher' {
     $r.StdOut | Should -Not -Match 'AUTOPILOT_'
     $r.StdOut | Should -Not -Match 'FOO='
     $r.StdOut | Should -Not -Match 'DOCKER_HOST'
-    $r.StdOut | Should -Match '(?m)^HOME=/home/someone$'
+    $r.StdOut | Should -Not -Match '(?m)^HOME=/home/someone$'
     $r.StdOut | Should -Match '(?m)^TERM=xterm$'
     $r.StdOut | Should -Not -Match '(?m)^USER='
     $r.StdOut | Should -Match '(?m)^ARGS: -NoProfile -File /usr/local/lib/autopilot/autopilot\.ps1 setup$'
+  }
+  It 'I3: sets HOME from the user database and TMPDIR from the system, never from the caller' {
+    $stub = Join-Path $TestDrive 'fakepwsh3'
+    Set-Content -LiteralPath $stub -Value "#!/bin/sh`n/usr/bin/env"
+    $launcher = Join-Path $TestDrive 'autopilot-launcher3'
+    Set-Content -LiteralPath $launcher -Value (Get-LauncherText '/opt/homebrew' $stub) -NoNewline
+    Invoke-ApExternal -Name '/bin/chmod' -Arguments @('+x', $stub, $launcher) | Out-Null
+    $me = ([string](Invoke-ApExternal -Name '/usr/bin/id' -Arguments @('-un')).StdOut).Trim()
+    $realHome = (([string](Invoke-ApExternal -Name '/usr/bin/dscl' -Arguments @('.', '-read', "/Users/$me", 'NFSHomeDirectory')).StdOut) -replace '^NFSHomeDirectory:\s*', '').Trim()
+    $realTmp = ([string](Invoke-ApExternal -Name '/usr/bin/getconf' -Arguments @('DARWIN_USER_TEMP_DIR')).StdOut).Trim()
+    $realHome | Should -Not -BeNullOrEmpty
+    foreach ($envSet in @(@{ HOME = '/evil'; TMPDIR = '/evil-tmp' }, @{})) {
+      $r = Invoke-ApExternal -Name $launcher -CleanEnvironment -Environment $envSet
+      $r.ExitCode | Should -Be 0 -Because $r.StdErr
+      $r.StdOut | Should -Match "(?m)^HOME=$([regex]::Escape($realHome))$"
+      $r.StdOut | Should -Match "(?m)^TMPDIR=$([regex]::Escape($realTmp))$"
+      $r.StdOut | Should -Not -Match '/evil'
+      $r.StdOut | Should -Match "(?m)^PATH=.*:$([regex]::Escape($realHome))/\.local/bin:"
+    }
   }
   It 'passes no variable the caller did not export (no COLUMNS, LINES or invented LOGNAME; LOGNAME kept only when it is the real user)' {
     $stub = Join-Path $TestDrive 'fakepwsh2'

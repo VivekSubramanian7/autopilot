@@ -7,11 +7,23 @@
 # Exit 0 pushed, 1 usage or unknown item, 2 git failure, 5 refused (unsafe worktree, wrong branch, non-fast-forward, fork).
 
 # Settings for every host git call here: no exotic transports, no hooks, no agent-chosen ssh or credential helper, no submodules.
+# I3: no signing (push.gpgSign, commit.gpgSign) and no gpg program (a non-existent absolute path), no askpass program.
 $script:PushHardConfig = @(   # spike: M7 (credential helper: gh's, as `gh auth setup-git` configures it)
   '-c', 'protocol.allow=never', '-c', 'protocol.https.allow=always', '-c', 'protocol.ssh.allow=always',
   '-c', 'core.sshCommand=ssh', '-c', 'credential.helper=', '-c', 'credential.helper=!gh auth git-credential',
-  '-c', 'push.recurseSubmodules=no'
+  '-c', 'push.recurseSubmodules=no', '-c', 'push.gpgSign=false', '-c', 'commit.gpgSign=false',
+  '-c', 'gpg.program=/var/empty/autopilot-no-gpg', '-c', 'core.askPass='
 )
+
+# I3: the hardened clean environment, without the system and user config files (GIT_CONFIG_NOSYSTEM, GIT_CONFIG_GLOBAL), so
+# no url.*.insteadOf, include.path or other setting from a config the caller may have planted reaches the push. Only the
+# clone's own config (denyWrite for the sandbox) and the fixed settings above remain.
+function Get-PushGitEnv {
+  $e = Get-ApHardHostEnv
+  $e['GIT_CONFIG_NOSYSTEM'] = '1'
+  $e['GIT_CONFIG_GLOBAL'] = '/dev/null'
+  $e
+}
 
 function New-PushRefusal([string]$Message) { New-ApError -Id 'ApPushRefused' -Message $Message }
 
@@ -20,7 +32,7 @@ function New-PushRefusal([string]$Message) { New-ApError -Id 'ApPushRefused' -Me
 $script:PushJobs = @('implement_story', 'fix_ci', 'fix_review_comments', 'update_from_main', 'audit_knowledge')
 
 function Invoke-PushGit([string[]]$Hard, [string[]]$GitArgs) {
-  Invoke-ApExternal -Name 'git' -Arguments ([string[]]($Hard + $GitArgs)) -Environment (Get-ApHostEnv) -CleanEnvironment
+  Invoke-ApExternal -Name 'git' -Arguments ([string[]]($Hard + $GitArgs)) -Environment (Get-PushGitEnv) -CleanEnvironment
 }
 
 function Invoke-PushGitChecked([string[]]$Hard, [string[]]$GitArgs) {

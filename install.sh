@@ -51,18 +51,26 @@ die() {
 
 # The launcher text. $1 = brew prefix; $2 = pwsh path (default <prefix>/bin/pwsh).
 # It runs with no zsh rc files and a scrubbed environment: only an allowlist of variables is carried over, so nothing an
-# agent exports (AUTOPILOT_HOME, GIT_*, DOCKER_HOST, PSModulePath, ...) reaches autopilot.
+# agent exports (AUTOPILOT_HOME, GIT_*, DOCKER_HOST, PSModulePath, ...) reaches autopilot. HOME comes from the user database
+# (~<user>) and TMPDIR from the system, never from the caller: `HOME=<worktree> autopilot push` would otherwise point git at
+# a .gitconfig the agent wrote (I3).
 launcher_text() {
   local prefix=$1 pwsh=${2:-$1/bin/pwsh}
   cat <<LAUNCHER_EOF
 #!/bin/zsh -f
 typeset -a keep
-for v in HOME USER TERM LANG LC_ALL TMPDIR COLUMNS LINES; do
+for v in USER TERM LANG LC_ALL COLUMNS LINES; do
   [[ \${parameters[\$v]-} == *export* ]] && keep+=("\$v=\${(P)v}")
 done
+me=\$(/usr/bin/id -un) || exit 1
+home=~\$me
+tmp=\$(/usr/bin/getconf DARWIN_USER_TEMP_DIR) || tmp=''
+[[ -n "\$home" && -d "\$home" ]] || { print -u2 -r -- "autopilot: cannot find the home folder of \$me."; exit 1 }
+keep+=("HOME=\$home")
+[[ -n "\$tmp" ]] && keep+=("TMPDIR=\$tmp")
 # zsh invents LOGNAME (often "root") when the caller has none, so keep it only when it is the real user.
-[[ -n "\${LOGNAME-}" && "\$LOGNAME" == "\$(/usr/bin/id -un)" ]] && keep+=("LOGNAME=\$LOGNAME")
-exec /usr/bin/env -i "\${keep[@]}" PATH="/usr/local/bin:${prefix}/bin:\${HOME:-}/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin" ${pwsh} -NoProfile -File /usr/local/lib/autopilot/autopilot.ps1 "\$@"
+[[ -n "\${LOGNAME-}" && "\$LOGNAME" == "\$me" ]] && keep+=("LOGNAME=\$LOGNAME")
+exec /usr/bin/env -i "\${keep[@]}" PATH="/usr/local/bin:${prefix}/bin:\$home/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin" ${pwsh} -NoProfile -File /usr/local/lib/autopilot/autopilot.ps1 "\$@"
 LAUNCHER_EOF
 }
 

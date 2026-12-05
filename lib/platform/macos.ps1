@@ -7,16 +7,34 @@ $ApModelPinning        = $false   # M3
 # The login Keychain item that holds the Claude token of the setup-token fallback (spike M1).
 $ApClaudeTokenService  = 'dev.autopilot.claude-token'
 
+# I3: the user's home folder from the user database (dscl NFSHomeDirectory of the effective user, whose name .NET reads with
+# getpwuid), never from HOME: a caller's HOME would move the data dir, the Claude settings and the sandbox paths. Read once.
+$script:ApMacUserHome = $null
+function Get-MacUserHome {
+  if (-not $script:ApMacUserHome) {
+    $user = [Environment]::UserName
+    $line = [string](& /usr/bin/dscl . -read "/Users/$user" NFSHomeDirectory 2>$null | Select-Object -First 1)
+    $h = ($line -replace '^NFSHomeDirectory:\s*', '').Trim()
+    if (-not $h -or -not [IO.Path]::IsPathRooted($h)) {
+      throw (New-ApError -Id 'ApConfigError' -Message "Cannot read the home folder of $user from the user database (dscl).")
+    }
+    $script:ApMacUserHome = $h
+  }
+  $script:ApMacUserHome
+}
+
 function Get-ApPlatformPaths {
   [CmdletBinding()]
   param()
+  $h = Get-MacUserHome
   @{
-    DataDir            = Join-Path $HOME '.autopilot'
+    UserHome           = $h
+    DataDir            = Join-Path $h '.autopilot'
     ToolkitDir         = '/usr/local/lib/autopilot'
     LauncherPath       = '/usr/local/bin/autopilot'
-    DefaultWorkspace   = Join-Path $HOME 'agent/repos'
+    DefaultWorkspace   = Join-Path $h 'agent/repos'
     TempDir            = [IO.Path]::GetTempPath()
-    ClaudeSettingsPath = Join-Path $HOME '.claude/settings.json'
+    ClaudeSettingsPath = Join-Path $h '.claude/settings.json'
     # Credential stores the agent must never read (Task 12 ruling 3 item 10).
     SecretReadDenyPaths = @('~/.config/gh', '~/.claude*', '~/.ssh', '~/Library/Keychains', '~/.netrc', '~/.git-credentials', '~/.npmrc',
       '~/.pypirc', '~/.docker', '~/.aws', '~/.gnupg', '~/.config/gcloud')
@@ -52,7 +70,7 @@ function Get-ApPlatformDefaults {
 function Get-ApDockerContext {
   [CmdletBinding()]
   param()
-  $socket = Join-Path $HOME '.colima/default/docker.sock'
+  $socket = Join-Path (Get-MacUserHome) '.colima/default/docker.sock'
   @{ Name = 'colima'; Socket = $socket; Env = @{ DOCKER_HOST = "unix://$socket" } }
 }
 
@@ -67,7 +85,7 @@ function Get-MacHomeDir {
   if ($env:HOME) { $env:HOME } else { [string]$HOME }
 }
 
-function Get-ApLaunchAgentsDir { Join-Path $HOME 'Library/LaunchAgents' }
+function Get-ApLaunchAgentsDir { Join-Path (Get-MacUserHome) 'Library/LaunchAgents' }
 
 function Write-MacPlistString($W, [string]$Value) { $W.WriteElementString('string', $Value) }
 
