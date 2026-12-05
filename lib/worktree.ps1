@@ -1,5 +1,5 @@
 #Requires -Version 7.4
-# Worktree naming. Pure functions: no git, no disk. Task 7B adds the commands that create and remove worktrees.
+# Worktrees: naming (pure functions, no git, no disk), then resolving and clean-up (Task 7B). cmd-worktree.ps1 prepares them.
 
 function Get-ApWorktreePath {
   [CmdletBinding()]
