@@ -25,14 +25,6 @@ $ApSandboxExcludedCommands = @(   # spike: M7
   'gh api *'
 )
 
-# The folder agents write post bodies to (with the Write tool), read only by `autopilot post`.
-function Get-ApBodiesDir {
-  [CmdletBinding()]
-  [OutputType([string])]
-  param([Parameter(Mandatory)][System.Collections.IDictionary]$Config)
-  Join-Path ([string]$Config['workspace']) '.autopilot-bodies'
-}
-
 # True when merge.allowed is true in at least one configured repo (the queue still decides per repo).
 function Test-EnfMergeAllowed([System.Collections.IDictionary]$Config) {
   foreach ($entry in @($Config['repos'])) {

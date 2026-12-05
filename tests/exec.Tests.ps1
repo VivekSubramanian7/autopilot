@@ -41,3 +41,21 @@ Describe 'Invoke-ApExternalJson' {
     $e.Exception.Message | Should -Not -Match 'ghp_'
   }
 }
+
+Describe 'Invoke-ApExternal -CleanEnvironment (Task 12 ruling 3)' {
+  It 'passes only the named variables, nothing inherited' -Skip:($IsWindows) {
+    $env:AP_TEST_LEAK = 'leak'
+    try {
+      $r = Invoke-ApExternal -Name '/usr/bin/env' -Environment @{ ONLY = '1' } -CleanEnvironment
+      ([string]$r.StdOut).Trim() | Should -Be 'ONLY=1'
+    } finally { Remove-Item Env:AP_TEST_LEAK }
+  }
+  It 'Get-ApHostEnv keeps PATH and HOME and drops GIT_* and GH_*' {
+    $env:GIT_DIR = '/evil'; $env:GH_HOST = 'evil.example'
+    try {
+      $e = Get-ApHostEnv
+      $e.Keys | Should -Contain 'PATH'
+      @($e.Keys | Where-Object { $_ -like 'GIT_*' -or $_ -like 'GH_*' }) | Should -BeNullOrEmpty
+    } finally { Remove-Item Env:GIT_DIR, Env:GH_HOST }
+  }
+}

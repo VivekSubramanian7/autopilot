@@ -14,6 +14,10 @@ $ApCommands = [ordered]@{
   worktree = 'Prepare, resolve or remove a queue item''s git worktree.'
   sandbox  = 'Build the sandbox image or run a command in it.'
   post     = 'Post a comment, PR, review or reply from a file in the bodies folder.'
+  push     = 'Push a work item''s worktree to its own branch (never forced).'
+  label    = 'Add or remove agent labels, request reviewers, mark a PR ready.'
+  read     = 'Read an issue, PR, diff, files or review comments from GitHub.'
+  merge    = 'Merge a PR the merge rules allow (only when merge is allowed).'
   map      = 'Build or refresh the knowledge map for a repo.'
   state    = 'Show or edit the run state.'
   help     = 'Show this list.'
@@ -132,6 +136,10 @@ function Invoke-ApCli {
   if ($Command -eq 'lock') { return Invoke-ApCliLock -Arguments $Arguments }
   if ($Command -eq 'sandbox') { return Invoke-ApCliSandbox -Arguments $Arguments }
   if ($Command -eq 'post') { return Invoke-ApCliPost -Arguments $Arguments }
+  if ($Command -eq 'push') { return Invoke-ApCliWithOptions 'push' $Arguments @('item') @() { param($o) Invoke-ApPushCommand -Item $o.item } }
+  if ($Command -eq 'label') { return Invoke-ApLabelCommand -Arguments $Arguments }
+  if ($Command -eq 'read') { return Invoke-ApReadCommand -Arguments $Arguments }
+  if ($Command -eq 'merge') { return Invoke-ApCliWithOptions 'merge' $Arguments @('repo', 'pr') @() { param($o) Invoke-ApMergeCommand -Repo $o.repo -Pr $o.pr } }
   Write-Host "autopilot: '$Command' isn't wired up yet (arguments: $($Arguments -join ' '))"
   return 1
 }

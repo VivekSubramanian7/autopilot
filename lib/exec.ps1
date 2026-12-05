@@ -1,10 +1,11 @@
 #Requires -Version 7.4
 function New-ApProcessInfo {
   [CmdletBinding()]
-  param([string]$Name, [string[]]$Arguments, [string]$WorkingDirectory, [hashtable]$Environment, [bool]$Redirect)
+  param([string]$Name, [string[]]$Arguments, [string]$WorkingDirectory, [hashtable]$Environment, [bool]$Redirect, [bool]$CleanEnvironment)
   $psi = [System.Diagnostics.ProcessStartInfo]::new($Name)
   foreach ($a in @($Arguments)) { $psi.ArgumentList.Add([string]$a) }
   if ($WorkingDirectory) { $psi.WorkingDirectory = $WorkingDirectory }
+  if ($CleanEnvironment) { $psi.Environment.Clear() }   # only what Environment names; nothing inherited
   if ($Environment) { foreach ($k in $Environment.Keys) { $psi.Environment[[string]$k] = [string]$Environment[$k] } }
   $psi.UseShellExecute = $false
   if ($Redirect) {
@@ -22,9 +23,10 @@ function Invoke-ApExternal {
     [string[]]$Arguments = @(),
     [string]$InputText,
     [string]$WorkingDirectory,
-    [hashtable]$Environment
+    [hashtable]$Environment,
+    [switch]$CleanEnvironment
   )
-  $psi = New-ApProcessInfo -Name $Name -Arguments $Arguments -WorkingDirectory $WorkingDirectory -Environment $Environment -Redirect $true
+  $psi = New-ApProcessInfo -Name $Name -Arguments $Arguments -WorkingDirectory $WorkingDirectory -Environment $Environment -Redirect $true -CleanEnvironment $CleanEnvironment.IsPresent
   $p = [System.Diagnostics.Process]::new()
   $p.StartInfo = $psi
   try {
@@ -46,7 +48,8 @@ function Invoke-ApExternalJson {
     [string[]]$Arguments = @(),
     [string]$InputText,
     [string]$WorkingDirectory,
-    [hashtable]$Environment
+    [hashtable]$Environment,
+    [switch]$CleanEnvironment
   )
   $r = Invoke-ApExternal @PSBoundParameters
   if ($r.ExitCode -ne 0) {
@@ -145,4 +148,18 @@ function Invoke-ApExternalStreaming {
     @{ ExitCode = $(if ($timedOut) { 124 } else { [int]$p.ExitCode }); TimedOut = $timedOut }
   }
   finally { $writer.Dispose(); $p.Dispose() }
+}
+
+# The environment for git and gh that autopilot runs on the agent's behalf: only these inherited variables, so nothing the
+# agent exported (GIT_*, GH_*, BROWSER, EDITOR, PAGER, ...) reaches them. Use with -CleanEnvironment.
+function Get-ApHostEnv {
+  [CmdletBinding()]
+  [OutputType([hashtable])]
+  param()
+  $envOut = @{}
+  foreach ($k in 'PATH', 'HOME', 'LANG', 'TMPDIR', 'SSH_AUTH_SOCK', 'USERPROFILE', 'SystemRoot', 'APPDATA', 'LOCALAPPDATA') {
+    $v = [Environment]::GetEnvironmentVariable($k)
+    if ($v) { $envOut[$k] = $v }
+  }
+  $envOut
 }

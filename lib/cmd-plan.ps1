@@ -37,6 +37,19 @@ function ConvertTo-ApPlanCommentBody([string]$Text) {
   $body
 }
 
+# The plan file is a bare name in the bodies folder (what the planner uses), or a full path under the real TempDir (tests and
+# hand checks). Anything else is refused, so the agent cannot make autopilot read files outside those folders (Task 12 ruling 3).
+function Read-ApPlanFile($Config, [string]$File) {
+  if ($File -cmatch '^[A-Za-z0-9._-]+$') { return Read-HcSafeFile (Resolve-HcBodyPath $Config $File) "Plan file '$File'" }
+  $temp = (Resolve-ApPathManual (Get-ApPlatformPaths).TempDir).TrimEnd('/', '\')
+  $parent = try { Resolve-ApPathManual (Split-Path -Parent ([IO.Path]::GetFullPath($File))) } catch { $null }
+  $sep = [string][IO.Path]::DirectorySeparatorChar
+  if (-not $parent -or -not ($parent.TrimEnd('/', '\') + $sep).StartsWith($temp + $sep, [StringComparison]::Ordinal)) {
+    throw (New-HcError "Plan file '$File' must be a bare file name in the bodies folder.")
+  }
+  Read-HcSafeFile (Join-Path $parent (Split-Path -Leaf $File)) "Plan file '$File'"
+}
+
 function Invoke-ApPlanValidateCommand {
   [CmdletBinding()]
   [OutputType([int])]
@@ -46,11 +59,11 @@ function Invoke-ApPlanValidateCommand {
     [DateTimeOffset]$Now = [DateTimeOffset]::UtcNow
   )
   try {
-    if (-not (Test-Path -LiteralPath $File -PathType Leaf)) { throw (New-ApError -Id 'ApStateError' -Message "Plan file '$File' does not exist.") }
     $config = Read-ApCommandConfig
+    $text = Read-ApPlanFile $config $File
     $rc = Get-ApRepoConfig -Config $config -Repo $Repo
     $snap = Get-ApCommandSnapshot $config $Repo $Now
-    $body = ConvertTo-ApPlanCommentBody (Get-Content -LiteralPath $File -Raw)
+    $body = ConvertTo-ApPlanCommentBody $text
     $plan = Get-ApPlanFromComments -Comments @(@{ Body = $body; CreatedAt = $Now.ToString('o'); Author = ''; Url = '' })
     $registry = Read-ApRegistry -Text $snap.RegistryText
     $found = Test-ApPlan -Plan $plan -Registry $registry -RepoFiles ([string[]]@($snap.RepoFiles)) -MaxStories ([int]$rc['planning']['max_stories'])

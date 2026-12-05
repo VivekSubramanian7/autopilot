@@ -22,9 +22,10 @@ Describe 'autopilot post' {
   BeforeAll { $script:OldHome = $env:AUTOPILOT_HOME }
   AfterAll {
     if ($null -eq $script:OldHome) { Remove-Item Env:AUTOPILOT_HOME -ErrorAction SilentlyContinue } else { $env:AUTOPILOT_HOME = $script:OldHome }
-    Remove-Variable -Name ApPostTestCalls -Scope Global -ErrorAction SilentlyContinue
+    Remove-Variable -Name ApPostTestCalls, ApPostTestSummaryBody -Scope Global -ErrorAction SilentlyContinue
   }
   BeforeEach {
+    $global:ApPostTestSummaryBody = $null
     $root = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
     $script:Ws = Join-Path $root 'ws'
     $script:Bodies = Join-Path $Ws '.autopilot-bodies'
@@ -35,8 +36,12 @@ Describe 'autopilot post' {
     # A global, because a closure would lose the mock's bound parameters.
     $script:Calls = $global:ApPostTestCalls = [System.Collections.Generic.List[object]]::new()
     Mock Invoke-ApExternal -ModuleName Autopilot -MockWith {
-      $global:ApPostTestCalls.Add(@{ Name = $Name; Args = ($Arguments -join '|'); Input = $InputText })
-      if ($Arguments[0] -eq 'api') { [pscustomobject]@{ ExitCode = 0; StdOut = '{"id":77,"html_url":"https://github.com/o/r/pull/5#discussion_r77"}'; StdErr = '' } }
+      $global:ApPostTestCalls.Add(@{ Name = $Name; Args = ($Arguments -join '|'); Input = $InputText; Clean = [bool]$CleanEnvironment; Env = $Environment })
+      if ($Arguments[0] -eq 'api' -and $Arguments -notcontains '--method') {
+        $body = if ($global:ApPostTestSummaryBody) { $global:ApPostTestSummaryBody } else { "<!-- autopilot:summary -->`nRun r0" }
+        [pscustomobject]@{ ExitCode = 0; StdOut = (ConvertTo-Json @{ body = $body; issue_url = 'https://api.github.com/repos/o/r/issues/9' }); StdErr = '' }
+      }
+      elseif ($Arguments[0] -eq 'api') { [pscustomobject]@{ ExitCode = 0; StdOut = '{"id":77,"html_url":"https://github.com/o/r/pull/5#discussion_r77"}'; StdErr = '' } }
       else { [pscustomobject]@{ ExitCode = 0; StdOut = "https://github.com/o/r/issues/5#issuecomment-99`n"; StdErr = '' } }
     }
   }
@@ -47,6 +52,8 @@ Describe 'autopilot post' {
     $r.Code | Should -Be 0
     $r.Out | Should -Contain 'https://github.com/o/r/issues/5#issuecomment-99'
     (GhCall).Name | Should -Be 'gh'
+    (GhCall).Clean | Should -BeTrue
+    (GhCall).Env.Keys | Should -Not -Contain 'GH_HOST'
     (GhCall).Args | Should -Be 'issue|comment|5|--repo|o/r|--body-file|-'
     (GhCall).Input | Should -Be "<!-- autopilot:note -->`nDone."
     Test-Path $f | Should -BeFalse
@@ -59,7 +66,7 @@ Describe 'autopilot post' {
   It 'pr-create: needs base, head and title; --draft is optional' {
     $null = Body 'pr.md' "<!-- autopilot:pr -->`nAutopilot-Story: #5/s1`nPart of #5"
     (Post @('--repo', 'o/r', '--kind', 'pr-create', '--file', 'pr.md', '--base', 'main', '--head', 'agent/issue-5-s1', '--title', 'Round totals', '--draft')).Code | Should -Be 0
-    (GhCall).Args | Should -Be 'pr|create|--repo|o/r|--base|main|--head|agent/issue-5-s1|--title|Round totals|--body-file|-|--draft'
+    (GhCall).Args | Should -Be 'pr|create|--repo|o/r|--base|main|--head|agent/issue-5-s1|--title=Round totals|--body-file|-|--draft'
     $null = Body 'pr2.md' '<!-- autopilot:pr -->'
     $r = Post @('--repo', 'o/r', '--kind', 'pr-create', '--file', 'pr2.md', '--base', 'main', '--head', 'x')
     $r.Code | Should -Be 1
@@ -80,9 +87,10 @@ Describe 'autopilot post' {
     (GhCall).Args | Should -Be 'api|--method|POST|repos/o/r/pulls/5/comments/123/replies|--input|-'
     ((GhCall).Input | ConvertFrom-Json).body | Should -Be "<!-- autopilot:note -->`nFixed."
   }
-  It 'summary-update: patches the comment by id' {
+  It 'summary-update: checks the comment is the summary on that issue, then patches it by id' {
     $null = Body 's.md' "<!-- autopilot:summary -->`nRun r1"
     (Post @('--repo', 'o/r', '--kind', 'summary-update', '--target', '9', '--comment-id', '456', '--file', 's.md')).Code | Should -Be 0
+    $script:Calls[0].Args | Should -Be 'api|repos/o/r/issues/comments/456'
     (GhCall).Args | Should -Be 'api|--method|PATCH|repos/o/r/issues/comments/456|--input|-'
     ((GhCall).Input | ConvertFrom-Json).body | Should -Be "<!-- autopilot:summary -->`nRun r1"
   }
@@ -167,6 +175,31 @@ Describe 'autopilot post' {
     $null = Body 'n.md' '<!-- autopilot:note -->'
     (Post @('--repo', 'o/r', '--kind', 'merge', '--target', '5', '--file', 'n.md')).Code | Should -Be 1
     (Post @('--repo', 'o/r', '--kind', 'issue-comment', '--target', 'x', '--file', 'n.md')).Code | Should -Be 1
+  }
+  It 'summary-update refuses a comment that is not a summary' {
+    $global:ApPostTestSummaryBody = 'a human comment'
+    $null = Body 's.md' '<!-- autopilot:summary -->'
+    (Post @('--repo', 'o/r', '--kind', 'summary-update', '--target', '9', '--comment-id', '456', '--file', 's.md')).Code | Should -Be 1
+    @($script:Calls | Where-Object { $_.Args -like '*PATCH*' }).Count | Should -Be 0
+  }
+  It 'summary-update refuses a summary on another issue' {
+    $null = Body 's.md' '<!-- autopilot:summary -->'
+    (Post @('--repo', 'o/r', '--kind', 'summary-update', '--target', '19', '--comment-id', '456', '--file', 's.md')).Code | Should -Be 1
+    @($script:Calls | Where-Object { $_.Args -like '*PATCH*' }).Count | Should -Be 0
+  }
+  It 'redacts a secret in the PR title and passes it as one --title= argument' {
+    $null = Body 'pr.md' '<!-- autopilot:pr -->'
+    $r = Post @('--repo', 'o/r', '--kind', 'pr-create', '--file', 'pr.md', '--base', 'main', '--head', 'x', '--title', 'leak ghp_abcdefghijklmnopqrstuvwxyz0123')
+    $r.Code | Should -Be 0
+    (GhCall).Args | Should -BeLike '*|--title=leak `[REDACTED`]|*'
+    ($r.Err -join ' ') | Should -Match 'redact'
+  }
+  It 'refuses a hard-linked body file' -Skip:($IsWindows) {
+    $other = Join-Path $TestDrive "$([guid]::NewGuid().ToString('N')).md"
+    Set-Content $other '<!-- autopilot:note -->'
+    [void](New-Item -ItemType HardLink -Path (Join-Path $Bodies 'h.md') -Target $other)
+    (Post @('--repo', 'o/r', '--kind', 'issue-comment', '--target', '5', '--file', 'h.md')).Code | Should -Be 1
+    $script:Calls.Count | Should -Be 0
   }
   It 'exits 2 and keeps the file when gh fails' {
     Mock Invoke-ApExternal -ModuleName Autopilot -MockWith { [pscustomobject]@{ ExitCode = 1; StdOut = ''; StdErr = 'HTTP 502' } }
