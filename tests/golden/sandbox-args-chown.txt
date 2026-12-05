@@ -1,0 +1,10 @@
+run
+--rm
+--network
+none
+-v
+autopilot-cache-Owner__My-App:/cache
+autopilot/owner__my-app:0123456789ab
+chown
+1000:1000
+/cache

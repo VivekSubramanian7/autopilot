@@ -71,6 +71,25 @@ function Invoke-ApCliWorktree([string[]]$Arguments) {
   Invoke-ApCliWithOptions 'worktree prepare' @($Arguments | Select-Object -Skip 1) @('item') @() { param($o) Invoke-ApWorktreePrepareCommand -Item $o.item }
 }
 
+function Invoke-ApCliSandbox([string[]]$Arguments) {
+  $usage = 'usage: autopilot sandbox build --item <run-id>/<index> | autopilot sandbox run --item <run-id>/<index> -- setup|test|build|<command...>'
+  if ($Arguments.Count -eq 0 -or $Arguments[0] -cnotin 'build', 'run') { Write-Error "autopilot sandbox: $usage" -ErrorAction Continue; return 1 }
+  $action = $Arguments[0]
+  $rest = [string[]]@($Arguments | Select-Object -Skip 1)
+  $dash = [array]::IndexOf($rest, '--')
+  if (($action -eq 'build') -eq ($dash -ge 0)) { Write-Error "autopilot sandbox: $usage" -ErrorAction Continue; return 1 }   # run needs --, build must not have it
+  $before = if ($dash -ge 0) { [string[]]@($rest | Select-Object -First $dash) } else { $rest }
+  $argv = if ($dash -ge 0) { [string[]]@($rest | Select-Object -Skip ($dash + 1)) } else { [string[]]@() }
+  if ($action -eq 'run' -and $argv.Count -eq 0) { Write-Error "autopilot sandbox: $usage" -ErrorAction Continue; return 1 }
+  $parsed = ConvertFrom-ApCliOptions $before @('item')
+  if ($parsed.Error -or -not $parsed.Options.Contains('item')) {
+    $why = if ($parsed.Error) { $parsed.Error } else { '--item is required' }
+    Write-Error "autopilot sandbox ${action}: $why. $usage" -ErrorAction Continue
+    return 1
+  }
+  Invoke-ApSandboxCommand -Action $action -Item $parsed.Options.item -Command $argv
+}
+
 function Invoke-ApCli {
   [CmdletBinding()]
   param(
@@ -88,6 +107,7 @@ function Invoke-ApCli {
   if ($Command -eq 'scope') { return Invoke-ApCliScope -Arguments $Arguments }
   if ($Command -eq 'sweep') { return Invoke-ApCliSweep -Arguments $Arguments }
   if ($Command -eq 'worktree') { return Invoke-ApCliWorktree -Arguments $Arguments }
+  if ($Command -eq 'sandbox') { return Invoke-ApCliSandbox -Arguments $Arguments }
   Write-Host "autopilot: '$Command' isn't wired up yet (arguments: $($Arguments -join ' '))"
   return 1
 }

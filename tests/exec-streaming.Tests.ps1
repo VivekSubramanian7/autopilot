@@ -1,0 +1,47 @@
+BeforeAll { Import-Module "$PSScriptRoot/../Autopilot.psd1" -Force }
+
+Describe 'Invoke-ApExternalStreaming' {
+  BeforeEach { $script:log = Join-Path $TestDrive "sub/$([guid]::NewGuid().ToString('N')).log" }
+
+  It 'returns the exit code and writes a redacted log (creating its folder)' {
+    $r = Invoke-ApExternalStreaming -Name 'pwsh' -Arguments @('-NoProfile', '-Command', 'Write-Output ghp_abcdefghijklmnopqrstuvwxyz12; exit 2') `
+      -Timeout ([timespan]::FromSeconds(30)) -LogPath $script:log 6>$null
+    $r.ExitCode | Should -Be 2
+    $r.TimedOut | Should -BeFalse
+    $text = Get-Content -LiteralPath $script:log -Raw
+    $text | Should -Match '\[REDACTED\]'
+    $text | Should -Not -Match 'ghp_'
+  }
+  It 'logs stderr too, and writes every line to the console without -TailLines' {
+    $out = @(Invoke-ApExternalStreaming -Name 'pwsh' -Arguments @('-NoProfile', '-Command', '[Console]::Error.WriteLine("to-err"); "to-out"') `
+        -Timeout ([timespan]::FromSeconds(30)) -LogPath $script:log 6>&1 | Where-Object { $_ -is [System.Management.Automation.InformationRecord] } | ForEach-Object { [string]$_.MessageData })
+    $out | Should -Contain 'to-err'
+    $out | Should -Contain 'to-out'
+    (Get-Content -LiteralPath $script:log) | Should -Contain 'to-err'
+  }
+  It 'kills the process on timeout and returns 124' {
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    $r = Invoke-ApExternalStreaming -Name 'pwsh' -Arguments @('-NoProfile', '-Command', 'Start-Sleep 5') `
+      -Timeout ([timespan]::FromSeconds(1)) -LogPath $script:log 6>$null
+    $r.ExitCode | Should -Be 124
+    $r.TimedOut | Should -BeTrue
+    $sw.Elapsed.TotalSeconds | Should -BeLessThan 4.5
+  }
+  It 'prints only the last -TailLines lines but logs all of them' {
+    $out = @(Invoke-ApExternalStreaming -Name 'pwsh' -Arguments @('-NoProfile', '-Command', '1..5 | ForEach-Object { "line$_" }') `
+        -Timeout ([timespan]::FromSeconds(30)) -LogPath $script:log -TailLines 2 6>&1 |
+        Where-Object { $_ -is [System.Management.Automation.InformationRecord] } | ForEach-Object { [string]$_.MessageData })
+    $out | Should -Be @('line4', 'line5')
+    @(Get-Content -LiteralPath $script:log).Count | Should -Be 5
+  }
+  It 'passes the environment and working directory to the process' {
+    $dir = Join-Path $TestDrive 'wd'
+    New-Item -ItemType Directory -Path $dir | Out-Null
+    $r = Invoke-ApExternalStreaming -Name 'pwsh' -Arguments @('-NoProfile', '-Command', '$env:AP_X; (Get-Location).Path') -Environment @{ AP_X = 'hello' } `
+      -WorkingDirectory $dir -Timeout ([timespan]::FromSeconds(30)) -LogPath $script:log 6>$null
+    $r.ExitCode | Should -Be 0
+    $lines = Get-Content -LiteralPath $script:log
+    $lines[0] | Should -Be 'hello'
+    (Resolve-Path $lines[1]).Path | Should -Be (Resolve-Path $dir).Path
+  }
+}

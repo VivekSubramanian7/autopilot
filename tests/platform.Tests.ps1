@@ -33,7 +33,7 @@ Describe 'autopilot.ps1 argument passing' {
     $out | Should -Match '(?m)^\s+setup\s'
   }
   It 'passes flags after -- to Invoke-ApCli unchanged' {
-    $out = & pwsh -NoProfile -File $script:ap sandbox run 12 -- echo -v hi -c | Out-String
+    $out = & pwsh -NoProfile -File $script:ap map run 12 -- echo -v hi -c | Out-String
     $out | Should -Match 'arguments: run 12 -- echo -v hi -c'
   }
   It 'does not bind -c to -Command' {
