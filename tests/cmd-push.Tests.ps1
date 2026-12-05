@@ -16,7 +16,7 @@ BeforeAll {
     @{ Path = $wt; Admin = (Resolve-ApPathManual $gd) }
   }
   function script:Q([hashtable]$Extra) {
-    $i = @{ index = 1; repo = 'o/r'; number = 12; kind = 'story'; storyId = 's1'; branch = 'agent/issue-12-s1'; defaultBranch = 'main'; crossRepository = $false }
+    $i = @{ index = 1; repo = 'o/r'; number = 12; kind = 'story'; storyId = 's1'; branch = 'agent/issue-12-s1'; defaultBranch = 'main'; crossRepository = $false; jobs = @('implement_story') }
     foreach ($k in $Extra.Keys) { $i[$k] = $Extra[$k] }
     $i
   }
@@ -147,6 +147,26 @@ Describe 'autopilot push' {
     @(PushCall)[0].Args[-1] | Should -Be 'HEAD:refs/heads/agent/knowledge-20261205'
     $global:ApPushTestBranch = 'agent/sneaky'
     $global:ApPushTestCalls.Clear()
+    (Push).Code | Should -Be 5
+    @(PushCall).Count | Should -Be 0
+  }
+  It 'I2: refuses a review-only PR item (a human''s PR branch), with exit 5 and no git push' {
+    $wt = New-Wt 'pr-40'
+    Write-Queue @(Q @{ kind = 'pr'; number = 40; storyId = $null; branch = 'feature/human'; jobs = @('review_prs'); worktree = $wt.Path })
+    $r = Push
+    $r.Code | Should -Be 5
+    ($r.Err -join ' ') | Should -Match 'review'
+    @(PushCall).Count | Should -Be 0
+  }
+  It 'I2: pushes a PR item whose jobs include <_>' -ForEach 'fix_ci', 'fix_review_comments', 'update_from_main' {
+    $wt = New-Wt 'pr-40'
+    Write-Queue @(Q @{ kind = 'pr'; number = 40; storyId = $null; branch = 'feature/x'; jobs = @('review_prs', $_); worktree = $wt.Path })
+    (Push).Code | Should -Be 0
+    @(PushCall)[0].Args[-1] | Should -Be 'HEAD:refs/heads/feature/x'
+  }
+  It 'I2: refuses an item with no jobs at all' {
+    $wt = New-Wt 'agent-issue-12-s1'
+    Write-Queue @(Q @{ jobs = @(); worktree = $wt.Path })
     (Push).Code | Should -Be 5
     @(PushCall).Count | Should -Be 0
   }

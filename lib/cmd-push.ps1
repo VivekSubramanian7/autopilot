@@ -15,6 +15,10 @@ $script:PushHardConfig = @(   # spike: M7 (credential helper: gh's, as `gh auth 
 
 function New-PushRefusal([string]$Message) { New-ApError -Id 'ApPushRefused' -Message $Message }
 
+# I2: the jobs that change code on the item's branch. Any other item (review_prs alone, plan_issue, merge) never pushes, so a
+# review of a human's PR can never write to that human's branch.
+$script:PushJobs = @('implement_story', 'fix_ci', 'fix_review_comments', 'update_from_main', 'audit_knowledge')
+
 function Invoke-PushGit([string[]]$Hard, [string[]]$GitArgs) {
   Invoke-ApExternal -Name 'git' -Arguments ([string[]]($Hard + $GitArgs)) -Environment (Get-ApHostEnv) -CleanEnvironment
 }
@@ -30,6 +34,9 @@ function Invoke-PushGitChecked([string[]]$Hard, [string[]]$GitArgs) {
 function Get-PushBranch($Q, $Full, $Config, [string]$RunId, [string[]]$Hard) {
   $jobs = @($Q['jobs'])
   if ($Full.Kind -eq 'pr' -and $Q['crossRepository']) { throw (New-PushRefusal 'This is a pull request from a fork; autopilot never pushes to forks.') }
+  if (-not @($jobs | Where-Object { $_ -cin $script:PushJobs }).Count) {
+    throw (New-PushRefusal "This item's jobs ($(@($jobs) -join ', ')) change no code (a review or a plan); only $($script:PushJobs -join ', ') push.")
+  }
   if ($Full.Kind -in 'story', 'pr') { return (Get-ApItemBranch -Item $Full -Config $Config -RunId $RunId) }
   if ($jobs -contains 'audit_knowledge') {
     $prefix = [string](Get-ApRepoConfig -Config $Config -Repo $Full.Repo)['jobs']['issues_to_prs']['branch_prefix']
