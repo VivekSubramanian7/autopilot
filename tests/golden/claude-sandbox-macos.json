@@ -76,6 +76,8 @@
       "<HOME>/.bashrc",
       "<HOME>/.profile",
       "<HOME>/Library/LaunchAgents/**",
+      "<HOME>/.local/bin/**",
+      "<HOME>/.local/share/claude/**",
       "<HOME>/.colima/**",
       "<DATA>/**"
     ],

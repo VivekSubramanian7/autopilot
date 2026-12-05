@@ -16,6 +16,13 @@ BeforeAll {
   }
   # The gh call autopilot made: its argument list joined with '|', and its stdin.
   function script:GhCall { $script:Calls[-1] }
+  # Writes run r1's work queue (pr-create and plan posts name their item).
+  function script:Queue([object[]]$Items) {
+    $dir = Join-Path (Get-ApPaths).Runs 'r1'
+    [void](New-Item -ItemType Directory -Path $dir -Force)
+    Set-Content (Join-Path $dir 'queue-work.json') (ConvertTo-Json @{ runId = 'r1'; phase = 'work'; items = @($Items) } -Depth 5)
+  }
+  $script:StoryItem = @{ index = 2; repo = 'o/r'; number = 5; kind = 'story'; storyId = 's1'; jobs = @('implement_story'); branch = 'agent/issue-5-s1'; defaultBranch = 'main' }
 }
 
 Describe 'autopilot post' {
@@ -64,11 +71,12 @@ Describe 'autopilot post' {
     (GhCall).Args | Should -Be 'pr|comment|5|--repo|o/r|--body-file|-'
   }
   It 'pr-create: needs base, head and title; --draft is optional' {
+    Queue @($script:StoryItem)
     $null = Body 'pr.md' "<!-- autopilot:pr -->`nAutopilot-Story: #5/s1`nPart of #5"
-    (Post @('--repo', 'o/r', '--kind', 'pr-create', '--file', 'pr.md', '--base', 'main', '--head', 'agent/issue-5-s1', '--title', 'Round totals', '--draft')).Code | Should -Be 0
+    (Post @('--repo', 'o/r', '--kind', 'pr-create', '--item', 'r1/2', '--file', 'pr.md', '--base', 'main', '--head', 'agent/issue-5-s1', '--title', 'Round totals', '--draft')).Code | Should -Be 0
     (GhCall).Args | Should -Be 'pr|create|--repo|o/r|--base|main|--head|agent/issue-5-s1|--title=Round totals|--body-file|-|--draft'
     $null = Body 'pr2.md' '<!-- autopilot:pr -->'
-    $r = Post @('--repo', 'o/r', '--kind', 'pr-create', '--file', 'pr2.md', '--base', 'main', '--head', 'x')
+    $r = Post @('--repo', 'o/r', '--kind', 'pr-create', '--item', 'r1/2', '--file', 'pr2.md', '--base', 'main', '--head', 'agent/issue-5-s1')
     $r.Code | Should -Be 1
     ($r.Err -join ' ') | Should -Match '--title'
   }
@@ -188,8 +196,9 @@ Describe 'autopilot post' {
     @($script:Calls | Where-Object { $_.Args -like '*PATCH*' }).Count | Should -Be 0
   }
   It 'redacts a secret in the PR title and passes it as one --title= argument' {
+    Queue @($script:StoryItem)
     $null = Body 'pr.md' '<!-- autopilot:pr -->'
-    $r = Post @('--repo', 'o/r', '--kind', 'pr-create', '--file', 'pr.md', '--base', 'main', '--head', 'x', '--title', 'leak ghp_abcdefghijklmnopqrstuvwxyz0123')
+    $r = Post @('--repo', 'o/r', '--kind', 'pr-create', '--item', 'r1/2', '--file', 'pr.md', '--base', 'main', '--head', 'agent/issue-5-s1', '--title', 'leak ghp_abcdefghijklmnopqrstuvwxyz0123')
     $r.Code | Should -Be 0
     (GhCall).Args | Should -BeLike '*|--title=leak `[REDACTED`]|*'
     ($r.Err -join ' ') | Should -Match 'redact'
@@ -200,6 +209,48 @@ Describe 'autopilot post' {
     [void](New-Item -ItemType HardLink -Path (Join-Path $Bodies 'h.md') -Target $other)
     (Post @('--repo', 'o/r', '--kind', 'issue-comment', '--target', '5', '--file', 'h.md')).Code | Should -Be 1
     $script:Calls.Count | Should -Be 0
+  }
+  Context 'M2: pr-create is bound to its item: --head is the item''s branch and --base its default branch' {
+    BeforeEach {
+      Queue @(
+        $script:StoryItem
+        @{ index = 3; repo = 'o/r'; number = 0; kind = 'audit'; jobs = @('audit_knowledge'); branch = '_detached-r1-3'; defaultBranch = 'main' }
+        @{ index = 4; repo = 'o/r'; number = 8; kind = 'pr'; jobs = @('review_pr'); branch = 'feature/x'; defaultBranch = 'main' }
+        @{ index = 5; repo = 'o/other'; number = 5; kind = 'story'; storyId = 's1'; jobs = @('implement_story'); branch = 'agent/issue-5-s1'; defaultBranch = 'main' }
+      )
+      $null = Body 'pr.md' '<!-- autopilot:pr -->'
+      $script:PrArgs = @('--repo', 'o/r', '--kind', 'pr-create', '--file', 'pr.md', '--title', 'T')
+    }
+    It 'refuses pr-create without --item, and calls nothing' {
+      $r = Post ($script:PrArgs + @('--base', 'main', '--head', 'agent/issue-5-s1'))
+      $r.Code | Should -Be 1
+      ($r.Err -join ' ') | Should -Match '--item'
+      $script:Calls.Count | Should -Be 0
+    }
+    It 'refuses a story''s pr-create whose head is not the story branch (for example a human''s branch)' {
+      $r = Post ($script:PrArgs + @('--item', 'r1/2', '--base', 'main', '--head', 'feature/x'))
+      $r.Code | Should -Be 1
+      ($r.Err -join ' ') | Should -Match 'agent/issue-5-s1'
+      $script:Calls.Count | Should -Be 0
+    }
+    It 'refuses a base other than the item''s default branch' {
+      $r = Post ($script:PrArgs + @('--item', 'r1/2', '--base', 'release', '--head', 'agent/issue-5-s1'))
+      $r.Code | Should -Be 1
+      ($r.Err -join ' ') | Should -Match 'main'
+      $script:Calls.Count | Should -Be 0
+    }
+    It 'a knowledge audit: head must be the prefix, knowledge- and a yyyyMMdd date' {
+      (Post ($script:PrArgs + @('--item', 'r1/3', '--base', 'main', '--head', 'agent/knowledge-20261205'))).Code | Should -Be 0
+      (GhCall).Args | Should -BeLike '*|--base|main|--head|agent/knowledge-20261205|*'
+      $null = Body 'pr.md' '<!-- autopilot:pr -->'
+      (Post ($script:PrArgs + @('--item', 'r1/3', '--base', 'main', '--head', 'agent/issue-5-s1'))).Code | Should -Be 1
+      $script:Calls.Count | Should -Be 1
+    }
+    It 'refuses an item that opens no pull request (a review) and an item of another repo' {
+      (Post ($script:PrArgs + @('--item', 'r1/4', '--base', 'main', '--head', 'feature/x'))).Code | Should -Be 1
+      (Post ($script:PrArgs + @('--item', 'r1/5', '--base', 'main', '--head', 'agent/issue-5-s1'))).Code | Should -Be 1
+      $script:Calls.Count | Should -Be 0
+    }
   }
   Context 'I1: plan markers are bound to plan items, and posting one withdraws plan-ok' {
     BeforeEach {

@@ -42,7 +42,9 @@ function Get-ApPlatformPaths {
     # own settings (its permissions and sandbox), the shell start-up files and the LaunchAgents folder (code that runs later,
     # outside the sandbox).
     SandboxDenyWritePaths = @('~/.gitconfig', '~/.config/git/**', '~/.config/gh/**', '~/.claude/**', '~/.claude.json',
-      '~/.zshenv', '~/.zprofile', '~/.zshrc', '~/.zlogin', '~/.bash_profile', '~/.bashrc', '~/.profile', '~/Library/LaunchAgents/**')
+      '~/.zshenv', '~/.zprofile', '~/.zshrc', '~/.zlogin', '~/.bash_profile', '~/.bashrc', '~/.profile', '~/Library/LaunchAgents/**',
+      # M3: the autopilot launcher and Claude's native install; an agent that rewrote either would run as the owner next time.
+      '~/.local/bin/**', '~/.local/share/claude/**')
   }
 }
 

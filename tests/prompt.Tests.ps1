@@ -358,7 +358,7 @@ Describe 'Task 12 rulings 2: every GitHub write goes through autopilot post' {
   }
 
   It 'worker: opens the story PR, replies on review threads and notes through autopilot post' {
-    Assert-Has $p.Worker 'autopilot post --repo <owner/repo> --kind pr-create --base <default branch> --head agent/issue-<n>-<story-id> --title "<story title>" --file <run-id>-<index>-pr.md'
+    Assert-Has $p.Worker 'autopilot post --repo <owner/repo> --kind pr-create --item <run-id>/<index> --base <default branch> --head agent/issue-<n>-<story-id> --title "<story title>" --file <run-id>-<index>-pr.md'
     Assert-Has $p.Worker 'autopilot post --repo <owner/repo> --kind review-reply --target <n> --comment-id <comment-id> --file <run-id>-<index>-reply-<comment-id>.md'
     Assert-Has $p.Worker 'autopilot post --repo <owner/repo> --kind pr-comment --target <n> --file <run-id>-<index>-note.md'
     Assert-Has $p.Worker 'autopilot post --repo <owner/repo> --kind issue-comment --target <n> --file <run-id>-<index>-note.md'

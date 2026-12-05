@@ -61,7 +61,7 @@ Your worktree is already on the story branch `agent/issue-<n>-<story-id>`, cut f
 3. Stay inside `touch`. If you must change a file outside it, do so and say which and why in your note; `autopilot scope` decides what happens.
 4. Write the story's test first and see it fail in the sandbox. Then implement until it passes, and run the full `test`.
 5. Update the cards of the story's features in the same pull request: key files, rules the code must keep, and a "Lessons" line for any gotcha you found. Cards are listed under `## Knowledge`, in `docs/features`.
-6. Commit, push, and open a ready (not draft) pull request into the default branch: `autopilot post --repo <owner/repo> --kind pr-create --base <default branch> --head agent/issue-<n>-<story-id> --title "<story title>" --file <run-id>-<index>-pr.md`. The body's first line is `<!-- autopilot:pr -->`; then it describes the change, then has these two lines, each on its own line:
+6. Commit, push, and open a ready (not draft) pull request into the default branch: `autopilot post --repo <owner/repo> --kind pr-create --item <run-id>/<index> --base <default branch> --head agent/issue-<n>-<story-id> --title "<story title>" --file <run-id>-<index>-pr.md`. The body's first line is `<!-- autopilot:pr -->`; then it describes the change, then has these two lines, each on its own line:
 
    ```text
    Autopilot-Story: #<n>/<story-id>
@@ -100,7 +100,7 @@ Your worktree is already on the story branch `agent/issue-<n>-<story-id>`, cut f
 ### audit_knowledge
 
 1. Compare the cards and the registry (listed under `## Knowledge`) with the pull requests merged since the last audit that the agent did not make (also listed there). Use `autopilot read --repo <owner/repo> --kind pr-files --target <number>` and `--kind pr-diff` to see what they changed.
-2. If anything is out of date, create the branch `agent/knowledge-<yyyyMMdd>` with today's date (`git switch -c`), fix the cards and the registry, commit, push, and open a pull request with `autopilot post --kind pr-create` as in implement_story (body first line `<!-- autopilot:pr -->`, no `Autopilot-Story` lines). Change only knowledge files, never code.
+2. If anything is out of date, create the branch `agent/knowledge-<yyyyMMdd>` with today's date (`git switch -c`), fix the cards and the registry, commit, push, and open a pull request with `autopilot post --kind pr-create --item <run-id>/<index>` as in implement_story, with that knowledge branch as `--head` (body first line `<!-- autopilot:pr -->`, no `Autopilot-Story` lines). Change only knowledge files, never code.
 3. Record the audit, even when nothing had drifted: `autopilot state audited --repo <owner/repo>`. Never edit `state.json` yourself.
 
 ## Safety

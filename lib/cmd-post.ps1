@@ -5,6 +5,8 @@
 #   autopilot post --repo <owner/repo> --kind <kind> [--target <n>] --file <name> [--base --head --title --draft] [--comment-id <id>] [--item <run-id>/<index>]
 # I1: a plan comment (<!-- autopilot:plan) may be posted only as an issue-comment, by a plan item (--item, its jobs include
 # plan_issue) on its own issue; autopilot first removes plan-ok from the issue, so the owner approves the new plan again.
+# M2: pr-create needs --item too: --head must be that item's own branch (a story's branch, or an audit's
+# <prefix>knowledge-<yyyyMMdd>) and --base the default branch recorded in the queue.
 # Exit 0 posted (the URL or id on stdout), 1 usage or validation error, 2 gh failed.
 
 $script:PostKinds = @('issue-comment', 'pr-comment', 'pr-create', 'review', 'review-reply', 'summary-update')
@@ -20,6 +22,25 @@ function Get-PostItem([string]$Item) {
   if ($Item -cnotmatch '^(?<run>[^/]+)/(?<index>\d+)$') { throw (New-HcError "--item must be <run-id>/<index>, got '$Item'.") }
   try { Get-WtQueueItem -RunId $Matches['run'] -Index ([int]$Matches['index']) }
   catch { throw (New-HcError $_.Exception.Message) }
+}
+
+# pr-create may open a pull request only from the item's own branch into its repo's default branch.
+function Assert-PostPrItem($Config, [string]$Repo, [string]$Item, [string]$Base, [string]$Head) {
+  if (-not $Item) { throw (New-HcError 'pr-create needs --item <run-id>/<index> of the item that made the branch.') }
+  $q = Get-PostItem $Item
+  if ([string]$q['repo'] -cne $Repo) { throw (New-HcError "Item $Item belongs to $($q['repo']), not $Repo.") }
+  $jobs = @($q['jobs'])
+  if ($jobs -contains 'implement_story') {
+    $want = [string]$q['branch']
+    if (-not $want -or $Head -cne $want) { throw (New-HcError "Item $Item may open a pull request only from its branch '$want', not '$Head'.") }
+  } elseif ($jobs -contains 'audit_knowledge') {
+    $prefix = [string](Get-ApRepoConfig -Config $Config -Repo $Repo)['jobs']['issues_to_prs']['branch_prefix']
+    if ($Head -cnotmatch ('^' + [regex]::Escape($prefix) + 'knowledge-\d{8}$')) { throw (New-HcError "A knowledge audit opens a pull request only from ${prefix}knowledge-<yyyyMMdd>, not '$Head'.") }
+  } else {
+    throw (New-HcError "Item $Item ($($jobs -join ', ')) opens no pull request; only implement_story and audit_knowledge do.")
+  }
+  $default = [string]$q['defaultBranch']
+  if (-not $default -or $Base -cne $default) { throw (New-HcError "A pull request from item $Item must target the default branch '$default', not '$Base'.") }
 }
 
 # Checks a review payload and returns @{ Payload; Redacted }, rebuilt from the allowed keys only.
@@ -98,6 +119,7 @@ function Invoke-ApPostCommand {
 
     $config = Read-ApCommandConfig
     $null = Get-HcRepoConfig $config $Repo
+    if ($Kind -eq 'pr-create') { Assert-PostPrItem $config $Repo $Item $Base $Head }
     $path = Resolve-HcBodyPath $config $File
     $text = Read-HcSafeFile $path "Body file '$File'"
 

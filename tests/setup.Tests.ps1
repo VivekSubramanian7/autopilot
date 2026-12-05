@@ -337,7 +337,9 @@ Describe 'Invoke-ApSetup' {
     $script:tok = 'ghp_' + ('z' * 36)
     Mock Get-ApSetupSteps -ModuleName Autopilot { @(@{ Id = 'x'; Number = 3; Title = 'X'; Why = 'w'; Check = { $true }; Do = { }; Verify = { $true }; HelpSection = 'h'; Platforms = @('macos', 'windows') }) }
     Mock Invoke-ApStep -ModuleName Autopilot { Microsoft.PowerShell.Utility\Write-Host "leaked $script:tok"; 'done' }
-    Invoke-ApSetup | Should -Be 0
+    # M6: the information stream is captured, so the fake token never reaches the test run's own console.
+    $rc = Invoke-ApSetup 6>$null
+    $rc | Should -Be 0
     $log = @(Get-ChildItem (Join-Path $env:AUTOPILOT_HOME 'logs') -Filter 'setup-*.log')
     $log.Count | Should -Be 1
     $log[0].Name | Should -Match '^setup-\d{8}-\d{6}\.log$'

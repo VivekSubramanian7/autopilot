@@ -86,6 +86,16 @@ Describe 'Edit and Read rules for the Claude tools' {
     foreach ($p in "$h/.claude/**", "$h/.claude.json", "$h/.zshenv", "$h/.zprofile", "$h/.zshrc", "$h/.zlogin", "$h/.bash_profile",
       "$h/.bashrc", "$h/.profile", "$h/Library/LaunchAgents/**", "$(Real (Get-ApPaths).Home)/**") { $r | Should -Contain "Edit(/$p)" }
   }
+  It 'M3: denies writes to ~/.local/bin (the autopilot launcher) and ~/.local/share/claude (the Claude install) in the sandbox and as Edit rules' -Skip:(-not $IsMacOS) {
+    $h = Real $HOME
+    $cfg = $C
+    $deny = @(& (Get-Module Autopilot) { param($c) (Get-EnfSandboxPaths $c).DenyWrite } $cfg)
+    $r = Get-ApDenyRules -Config $C
+    foreach ($p in "$h/.local/bin/**", "$h/.local/share/claude/**") {
+      $deny | Should -Contain $p
+      $r | Should -Contain "Edit(/$p)"
+    }
+  }
   It 'Task 12 ruling 3 item 9: allows each excluded autopilot command, Edit of the bodies folder and worktrees, Read of the workspace and data dir (spike M2)' {
     $data = Real (Get-ApPaths).Home
     $want = @($ApSandboxExcludedCommands | ForEach-Object { "Bash($_)" }) +
