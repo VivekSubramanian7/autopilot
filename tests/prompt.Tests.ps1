@@ -202,12 +202,13 @@ Describe 'Prompt content' {
   It 'merge off: says never merge and has no merge section' {
     $p.Worker | Should -Match 'never merge'
     Assert-HasNot $p.Worker '### merge'
-    Assert-HasNot $p.Worker 'gh pr merge'
+    Assert-HasNot $p.Worker 'autopilot merge'
   }
 
   It 'merge on: has the merge section with the configured method' {
     Assert-Has $m.Worker '### merge'
-    Assert-Has $m.Worker 'gh pr merge <n> --repo <owner/repo> --squash'
+    Assert-Has $m.Worker 'autopilot merge --repo <owner/repo> --pr <n>'
+    Assert-Has $m.Worker '(`--squash`)'
     Assert-Has $m.Worker '### update_from_main'
     Assert-HasNot $p.Worker '### update_from_main'
   }
@@ -224,9 +225,10 @@ Describe 'Prompt content' {
   }
 
   It 'fills in reviewers and extra instructions' {
-    Assert-Has $m.Worker '--add-reviewer expert-login,second-login'
+    Assert-Has $m.Worker 'autopilot label --repo <owner/repo> --target <n> --request-review'
+    Assert-Has $m.Worker '(expert-login,second-login)'
     Assert-Has $m.Worker 'Run npm run lint before pushing.'
-    Assert-HasNot $p.Worker '--add-reviewer'
+    Assert-HasNot $p.Worker '--request-review'
   }
 
   It 'lists per-repo values that differ between repos' {
@@ -274,8 +276,8 @@ Describe 'Fix round 1' {
   }
 
   It 'run lead: checks what the worker already posted before marking an item failed, so a failure is never counted twice' {
-    Assert-Has $p.Run 'gh issue view <number> --repo <owner/repo> --json comments,labels'
-    Assert-Has $p.Run 'gh pr view <number> --repo <owner/repo> --json comments,labels'
+    Assert-Has $p.Run 'autopilot read --repo <owner/repo> --kind issue --target <number>'
+    Assert-Has $p.Run 'autopilot read --repo <owner/repo> --kind pr --target <number>'
     Assert-Has $p.Run 'Only if the worker left no `result=` note and no `agent:done` or `agent:failed` label of its own'
     Assert-Has $p.Run '"no result line"'
     Assert-Has $p.Worker 'A `result=done` note names the pull request you opened, as `PR #<number>`.'
@@ -351,7 +353,7 @@ Describe 'Task 12 rulings 2: every GitHub write goes through autopilot post' {
   }
 
   It 'planner: validates the plan file in the bodies folder, then posts that same file' {
-    Assert-Has $p.Planner 'autopilot plan validate --repo <owner/repo> --file /ws/.autopilot-bodies/<run-id>-<index>-plan.md'
+    Assert-Has $p.Planner 'autopilot plan validate --repo <owner/repo> --file <run-id>-<index>-plan.md'
     Assert-Has $p.Planner 'autopilot post --repo <owner/repo> --kind issue-comment --target <n> --file <run-id>-<index>-plan.md'
   }
 
@@ -367,5 +369,31 @@ Describe 'Task 12 rulings 2: every GitHub write goes through autopilot post' {
     foreach ($name in 'implementer', 'implementer-escalation', 'knowledge', 'planner', 'reviewer') {
       (Get-FrontMatter $p.Agents[$name]).tools | Should -Match '\bWrite\b' -Because $name
     }
+  }
+}
+
+Describe 'Task 12 rulings 3: agents reach GitHub only through autopilot commands' {
+  BeforeAll {
+    $script:p = New-ApPrompts -Config (New-PromptConfig 'defaults')
+    $script:m = New-ApPrompts -Config (New-PromptConfig 'merge')
+  }
+
+  It 'worker: pushes with autopilot push, never git push' {
+    Assert-Has $p.Worker 'autopilot push --item <run-id>/<index>'
+    Assert-HasNot $p.Worker 'git push'
+  }
+  It 'worker: update_from_main merges origin/<base> that prepare already fetched' {
+    Assert-Has $m.Worker '`autopilot worktree prepare` already fetched `origin/<base branch>`'
+    Assert-HasNot $m.Worker 'git fetch'
+  }
+  It 'reads and labels go through autopilot read and autopilot label' {
+    Assert-Has $p.Run 'autopilot read --repo <owner/repo> --kind log-issue'
+    Assert-Has $p.Run 'autopilot label --repo <owner/repo> --target <number> --add <label>'
+    Assert-Has $p.Planner 'autopilot label --repo <owner/repo> --target <n> --add agent:planned --remove agent:replan --remove agent:needs-info'
+    Assert-Has $p.Worker 'autopilot read --repo <owner/repo> --kind pr-review-comments --target <n>'
+    Assert-Has $p.Worker 'autopilot read --repo <owner/repo> --kind pr-diff --target <n>'
+  }
+  It 'the run lead uses only autopilot and the clock' {
+    Assert-Has $p.Run 'You use only `autopilot` and the clock'
   }
 }

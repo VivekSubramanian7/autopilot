@@ -30,12 +30,20 @@ Describe 'Get-ApDenyRules' {
     foreach ($x in 'Bash(git -c *)', 'Bash(git config *)', 'Bash(git worktree *)', 'Bash(git submodule *)', 'Bash(gh alias *)',
       'Bash(gh extension *)', 'Bash(gh auth *)', 'Bash(git push *--receive-pack*)', 'Bash(gh *--web*)') { $r | Should -Contain $x }
   }
-  It 'includes the merge rule when merge is off everywhere' {
-    Get-ApDenyRules -Config (Cfg) | Should -Contain 'Bash(gh pr merge *)'
+  It 'includes the merge rules when merge is off everywhere' {
+    $r = Get-ApDenyRules -Config (Cfg)
+    $r | Should -Contain 'Bash(gh pr merge *)'
+    $r | Should -Contain 'Bash(autopilot merge*)'
   }
-  It 'drops the merge rule when merge is allowed in one repo' {
+  It 'drops the autopilot merge rule when merge is allowed in one repo; raw gh pr merge stays denied' {
     $cfg = Cfg @{ repos = @(@{ name = 'o/a' }, @{ name = 'o/b'; merge = @{ allowed = $true } }) }
-    Get-ApDenyRules -Config $cfg | Should -Not -Contain 'Bash(gh pr merge *)'
+    $r = Get-ApDenyRules -Config $cfg
+    $r | Should -Not -Contain 'Bash(autopilot merge*)'
+    $r | Should -Contain 'Bash(gh pr merge *)'
+  }
+  It 'Task 12 ruling 3 item 1: denies the autopilot commands an agent must never run' {
+    $r = Get-ApDenyRules -Config (Cfg)
+    foreach ($c in 'apply', 'setup', 'run', 'resume', 'doctor', 'map') { $r | Should -Contain "Bash(autopilot $c*)" }
   }
   It 'Review Focus 11: denies the Docker-host tools on macOS' -Skip:(-not $IsMacOS) {
     $r = Get-ApDenyRules -Config (Cfg)
@@ -49,7 +57,13 @@ Describe 'Get-ApDenyRules' {
 
 Describe 'Edit and Read rules for the Claude tools' {
   # The Write/Edit/Read tools are not Bash, so the Seatbelt lists may not cover them: the same paths are denied as tool rules.
-  BeforeAll { $script:C = Cfg @{ workspace = '/ws' } }
+  BeforeAll {
+    $script:C = Cfg @{ workspace = '/ws' }
+    $script:OldHome = $env:AUTOPILOT_HOME
+    $env:AUTOPILOT_HOME = Join-Path $TestDrive 'rules-data'
+    [void](New-Item -ItemType Directory -Path $env:AUTOPILOT_HOME -Force)
+  }
+  AfterAll { if ($null -eq $script:OldHome) { Remove-Item Env:AUTOPILOT_HOME -ErrorAction SilentlyContinue } else { $env:AUTOPILOT_HOME = $script:OldHome } }
   It 'denies Edit of the git config and hook paths and of the worktree .git file' {
     $r = Get-ApDenyRules -Config $C
     foreach ($p in '/ws/*/.git/config', '/ws/*/.git/hooks/**', '/ws/**/.wt/*/.git', "$(Real $HOME)/.gitconfig") { $r | Should -Contain "Edit(/$p)" }
@@ -59,8 +73,27 @@ Describe 'Edit and Read rules for the Claude tools' {
     $r | Should -Contain "Read(/$(Real $HOME)/.ssh/**)"
     $r | Should -Contain "Read(/$(Real $HOME)/.colima/**)"
   }
-  It 'allows Edit of the bodies folder and of every worktree' {
-    Get-ApAllowRules -Config $C | Should -Be @('Edit(//ws/.autopilot-bodies/**)', 'Edit(//ws/*/.wt/**)')
+  It 'Task 12 ruling 3 item 10: denies Read of the other credential stores on macOS' -Skip:(-not $IsMacOS) {
+    $r = Get-ApDenyRules -Config $C
+    foreach ($p in '.netrc', '.git-credentials', '.npmrc', '.pypirc', '.docker', '.aws', '.gnupg', '.config/gcloud') {
+      $r | Should -Contain "Read(/$(Real $HOME)/$p)"
+    }
+    $r | Should -Contain "Read(/$(Real $HOME)/.aws/**)"
+  }
+  It 'Task 12 ruling 3 item 9: denies Edit of Claude''s settings, the shell start-up files, LaunchAgents and the whole data dir' -Skip:(-not $IsMacOS) {
+    $r = Get-ApDenyRules -Config $C
+    $h = Real $HOME
+    foreach ($p in "$h/.claude/**", "$h/.claude.json", "$h/.zshenv", "$h/.zprofile", "$h/.zshrc", "$h/.zlogin", "$h/.bash_profile",
+      "$h/.bashrc", "$h/.profile", "$h/Library/LaunchAgents/**", "$(Real (Get-ApPaths).Home)/**") { $r | Should -Contain "Edit(/$p)" }
+  }
+  It 'Task 12 ruling 3 item 9: allows each excluded autopilot command, Edit of the bodies folder and worktrees, Read of the workspace and data dir (spike M2)' {
+    $data = Real (Get-ApPaths).Home
+    $want = @($ApSandboxExcludedCommands | ForEach-Object { "Bash($_)" }) +
+      @('Edit(//ws/.autopilot-bodies/**)', 'Edit(//ws/*/.wt/**)', 'Read(//ws/**)', "Read(/$data/**)")
+    Get-ApAllowRules -Config $C | Should -Be $want
+    $m = Cfg @{ workspace = '/ws'; repos = @(@{ name = 'o/a'; merge = @{ allowed = $true } }) }
+    Get-ApAllowRules -Config $m | Should -Contain 'Bash(autopilot merge *)'
+    Get-ApAllowRules -Config $C | Should -Not -Contain 'Bash(autopilot merge *)'
   }
   It 'plans allow rules like deny rules: Area claude-allow, only managed rules removed' {
     $c = @(Get-ApAllowRuleChanges -SettingsJson '{"permissions":{"allow":["Mine","Old"]}}' -Managed @('Old') -Desired @('A'))
@@ -159,7 +192,7 @@ Describe 'the agent-shell sandbox' {
     $c[0].To.filesystem.denyRead | Should -Contain "$(Real $HOME)/.colima/**"
     $c[0].To.filesystem.denyWrite | Should -Contain "$(Real $HOME)/.colima/**"
     $c[0].To.filesystem.denyRead | Should -Contain "$(Real $HOME)/Library/Keychains"
-    $c[0].To.excludedCommands | Should -Contain 'autopilot *'
+    $c[0].To.excludedCommands | Should -Contain 'autopilot post *'
   }
   It 'pre-flight F36: writes the real TempDir in its /private/var form' -Skip:(-not $IsMacOS) {
     $plat = Get-ApPlatformPaths
@@ -176,40 +209,52 @@ Describe 'the agent-shell sandbox' {
     $b.network.allowedDomains | Should -Be $ApSandboxRegistries
     $b.allowUnsandboxedCommands | Should -BeFalse
   }
-  It 'excludes no bare git or gh and none of the forbidden prefixes' {
+  It 'Task 12 ruling 3 item 1: excludes exactly the allowlisted autopilot subcommands' {
+    $list = @('autopilot post *', 'autopilot push *', 'autopilot label *', 'autopilot read *', 'autopilot sandbox run *', 'autopilot sandbox build *',
+      'autopilot plan validate *', 'autopilot scope *', 'autopilot sweep', 'autopilot queue *', 'autopilot lock *', 'autopilot worktree prepare *',
+      'autopilot state audited *')
+    (Get-ApAgentShellSandboxSettings -Config (SbCfg)).excludedCommands | Should -Be $list
+    (Get-ApAgentShellSandboxSettings -Config (SbCfg @{ merge = @{ allowed = $true } })).excludedCommands | Should -Be ($list + 'autopilot merge *')
+  }
+  It 'Task 12 ruling 3: no raw git or gh ever runs outside the sandbox (model of Claude''s matcher, spike M5)' {
     $ex = (Get-ApAgentShellSandboxSettings -Config (SbCfg @{ merge = @{ allowed = $true } })).excludedCommands
-    foreach ($e in $ex) {
-      $e | Should -Not -BeIn @('git', 'gh', 'git *', 'gh *')
-      foreach ($bad in 'gh alias', 'gh extension', 'gh auth', 'git -c', 'git config', 'git worktree', 'git submodule') {
-        $e.StartsWith($bad) | Should -BeFalse -Because "'$e' must not exclude $bad"
-      }
+    @($ex | Where-Object { $_ -notlike 'autopilot *' }) | Should -BeNullOrEmpty
+    foreach ($cmd in 'git push origin HEAD', 'gh pr view 1', 'gh api repos/o/r', 'gh pr merge 1 --squash', 'autopilot apply', 'autopilot map --repo o/r') {
+      @($ex | Where-Object { Test-BashRule $_ $cmd }) | Should -BeNullOrEmpty -Because "'$cmd' must stay in the sandbox"
     }
-    $ex | Should -Contain 'gh pr merge *'
   }
-  It 'excludes gh pr merge only when merge is allowed somewhere' {
-    (Get-ApAgentShellSandboxSettings -Config (SbCfg)).excludedCommands | Should -Not -Contain 'gh pr merge *'
-  }
-  It 'keeps gh read-only: no gh command that posts or creates is excluded' {
-    $ex = (Get-ApAgentShellSandboxSettings -Config (SbCfg @{ merge = @{ allowed = $true } })).excludedCommands
-    foreach ($bad in 'gh issue comment *', 'gh pr comment *', 'gh pr create *', 'gh pr review *', 'gh issue create *') { $ex | Should -Not -Contain $bad }
-    @($ex | Where-Object { $_ -like 'gh *' }) | Should -Be @('gh pr view *', 'gh pr diff *', 'gh issue view *', 'gh issue list *', 'gh issue edit *', 'gh pr edit *', 'gh api *', 'gh pr merge *')
-  }
-  It 'every gh and autopilot post command in the rendered prompts is allowed, and runs outside the sandbox' {
+  It 'Task 12 ruling 3 item 12: every autopilot command in the rendered prompts runs outside the sandbox and no deny rule blocks it (model of Claude''s matcher, spike M5)' {
     $cfg = SbCfg @{ merge = @{ allowed = $true }; reviewers = @('someone'); jobs = @{ update_from_main = @{ on = $true } } }
     $ex = (Get-ApAgentShellSandboxSettings -Config $cfg).excludedCommands
     $deny = @(Get-ApDenyRules -Config $cfg | Where-Object { $_ -like 'Bash(*)' } | ForEach-Object { $_.Substring(5, $_.Length - 6) })
     $p = New-ApPrompts -Config $cfg
-    $text = (@($p.Run, $p.Planner, $p.Worker, $p.Mapper) + @($p.Agents.Values)) -join "`n"
-    $found = @([regex]::Matches($text, '`((?:gh|autopilot post) [^`\n]+)`') | ForEach-Object { $_.Groups[1].Value }) +
-      @([regex]::Matches($text, '(?m)^\s*((?:gh|autopilot post) .+)$') | ForEach-Object { $_.Groups[1].Value }) | Sort-Object -Unique
-    @($found | Where-Object { $_ -like 'gh *' }).Count | Should -BeGreaterThan 5
-    @($found | Where-Object { $_ -like 'autopilot post *' }).Count | Should -BeGreaterThan 5
+    # The mapper is started by `autopilot map` and names it; it runs no autopilot command itself.
+    $text = (@($p.Run, $p.Planner, $p.Worker) + @($p.Agents.Values)) -join "`n"
+    $found = @([regex]::Matches($text, '`(autopilot [^`\n]+)`') | ForEach-Object { $_.Groups[1].Value }) +
+      @([regex]::Matches($text, '(?m)^\s*(autopilot .+)$') | ForEach-Object { $_.Groups[1].Value }) | Sort-Object -Unique
+    # Not commands: the stderr prefix of `autopilot sandbox run`, and the log issue's title.
+    $found = @($found | Where-Object { $_ -cnotin 'autopilot sandbox:', 'autopilot log' })
+    foreach ($sub in 'post', 'push', 'label', 'read', 'merge', 'sandbox run', 'plan validate', 'scope', 'sweep', 'queue', 'lock', 'worktree prepare', 'state audited') {
+      @($found | Where-Object { $_ -like "autopilot $sub*" }).Count | Should -BeGreaterThan 0 -Because "the prompts use autopilot $sub"
+    }
     foreach ($cmd in $found) {
       @($deny | Where-Object { Test-BashRule $_ $cmd }) | Should -BeNullOrEmpty -Because "no deny rule may block '$cmd'"
-      @($ex | Where-Object { Test-BashRule $_ $cmd }).Count | Should -BeGreaterThan 0 -Because "'$cmd' needs GitHub, so it must run outside the sandbox"
+      @($ex | Where-Object { Test-BashRule $_ $cmd }).Count | Should -BeGreaterThan 0 -Because "'$cmd' must be an allowlisted autopilot subcommand"
     }
   }
-  It 'the deny rules close gh''s file-reading flags and make gh api GET-only' {
+  It 'Task 12 ruling 3 items 8 and 12: no rendered prompt tells an agent to run gh or git push, fetch, pull, clone or remote' {
+    foreach ($cfg in (SbCfg), (SbCfg @{ merge = @{ allowed = $true }; reviewers = @('someone'); jobs = @{ update_from_main = @{ on = $true }; review_prs = @{ on = $true } } })) {
+      $p = New-ApPrompts -Config $cfg
+      foreach ($t in @($p.Run, $p.Planner, $p.Worker, $p.Mapper) + @($p.Agents.Values)) {
+        $spans = @([regex]::Matches($t, '`([^`\n]+)`') | ForEach-Object { $_.Groups[1].Value }) +
+          @([regex]::Matches($t, '(?m)^\s*((?:gh|git) .+)$') | ForEach-Object { $_.Groups[1].Value })
+        foreach ($sp in $spans) {
+          $sp | Should -Not -Match '^(gh\s|git\s+(push|fetch|pull|clone|remote)\b)' -Because 'agents reach GitHub only through autopilot commands'
+        }
+      }
+    }
+  }
+  It 'the deny rules still close gh''s file-reading flags and make gh api GET-only, as defence in depth (model of Claude''s matcher, spike M5)' {
     $deny = @(Get-ApDenyRules -Config (SbCfg) | ForEach-Object { $_.Substring(5, $_.Length - 6) })
     foreach ($cmd in 'gh issue edit 5 --body-file /x', 'gh pr edit 5 --body x', 'gh pr edit 5 -b x', 'gh api repos/o/r/issues -F body=@/x',
       'gh api repos/o/r -f x=y', 'gh api graphql --field query=@q', 'gh api x --raw-field a=b', 'gh api x --input /x', 'gh api --input /x x',
@@ -230,7 +275,7 @@ Describe 'the agent-shell sandbox' {
     foreach ($p in "$w/*/.git/config", "$w/*/.git/hooks/**", "$w/*/.git/info/**", "$w/*/.git/modules/**",
       "$w/*/.git/worktrees/*/config.worktree", "$w/*/.git/worktrees/*/gitdir", "$w/*/.git/worktrees/*/commondir", "$w/**/.wt/*/.git",
       "$(Real $HOME)/.gitconfig", "$(Real $HOME)/.config/git/**", "$(Real $HOME)/.config/gh/**",
-      "$(Real $Data)/config.yaml", "$(Real $Data)/state.json") {
+      "$(Real $Data)/**") {
       $dw | Should -Contain $p
     }
   }
@@ -254,7 +299,7 @@ Describe 'the agent-shell sandbox' {
       $s.sandbox.enabled | Should -BeTrue
       $s.sandbox.network.httpProxyPort | Should -Be 8080
       $s.sandbox.network.Contains('allowUnixSockets') | Should -BeFalse
-      $s.sandbox.excludedCommands | Should -Contain 'autopilot *'
+      $s.sandbox.excludedCommands | Should -Contain 'autopilot post *'
       @(Get-ChildItem (Split-Path $SettingsPath)).Count | Should -Be 1   # no temp file left behind
     }
   }

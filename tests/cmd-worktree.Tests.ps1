@@ -65,6 +65,21 @@ Describe 'Invoke-ApWorktreePrepareCommand (mocked git)' {
       ($Arguments -join ' ') -like '-C */o__r worktree add -b agent/issue-12-s1 */o__r/.wt/agent-issue-12-s1 origin/main'
     }
   }
+  It 'Task 12 ruling 3 item 8: fetches with hardened host git (clean environment, fixed protocols, no hooks)' {
+    $env:GIT_SSH_COMMAND = 'touch /tmp/pwned'
+    try {
+      Write-Queue (Q @{})
+      (Prepare).Code | Should -Be 0
+    } finally { Remove-Item Env:GIT_SSH_COMMAND -ErrorAction SilentlyContinue }
+    Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 1 -Exactly -ParameterFilter {
+      if (($Arguments -join ' ') -notlike '-C */o__r fetch --prune') { return $false }
+      $cfg = @{}
+      for ($i = 0; $i -lt [int]$Environment['GIT_CONFIG_COUNT']; $i++) { $cfg[$Environment["GIT_CONFIG_KEY_$i"]] = $Environment["GIT_CONFIG_VALUE_$i"] }
+      $CleanEnvironment -and -not $Environment.Contains('GIT_SSH_COMMAND') -and $cfg['protocol.allow'] -eq 'never' -and
+        $cfg['protocol.https.allow'] -eq 'always' -and $cfg['core.sshCommand'] -eq 'ssh' -and $cfg['core.hooksPath'] -eq '/dev/null' -and
+        $cfg['core.fsmonitor'] -eq 'false' -and $cfg['submodule.recurse'] -eq 'false'
+    }
+  }
   It 'adds a PR from the same repo on its head branch in pr-N' {
     Mock-WtAdd $script:ws 'pr-7'
     Write-Queue (Q @{ kind = 'pr'; number = 7; storyId = $null; branch = 'feature/x' })
@@ -263,7 +278,14 @@ Describe 'autopilot worktree prepare (real git)' {
     Invoke-TestGit $seed @('push', $origin, 'HEAD:refs/pull/8/head') | Out-Null
     Invoke-TestGit $script:ws @('clone', $origin, 'o__r') | Out-Null
     Set-Content (Get-ApPaths).Config "version: 1`nworkspace: $script:ws`nschedule:`n  timezone: UTC`nrepos:`n  - name: o/r`n"
+    # Host git allows only https and ssh (protocol.allow=never); this local origin needs file://, which only the git config in
+    # HOME can allow back (protocol.file.allow beats protocol.allow). A real clone's origin is https or ssh.
+    $script:OldEnvHome = $env:HOME
+    $env:HOME = Join-Path $script:ws 'home'
+    New-Item -ItemType Directory -Path $env:HOME | Out-Null
+    Set-Content (Join-Path $env:HOME '.gitconfig') "[protocol `"file`"]`n`tallow = always`n"
   }
+  AfterEach { $env:HOME = $script:OldEnvHome }
   AfterAll { Remove-Item Env:AUTOPILOT_HOME -ErrorAction SilentlyContinue }
 
   It 'creates story, fork and detached worktrees, and refuses a dirty one' {

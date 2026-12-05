@@ -2,14 +2,34 @@
 # `autopilot worktree prepare --item <run-id>/<index>`: one checkout per work item, then print its path.
 # Exit 0 ok, 1 usage or unknown item, 2 git failure, 5 an existing worktree has uncommitted changes (the run lead marks the item agent:failed).
 
+# Host git here runs outside the agent's sandbox (Task 12 ruling 3, item 8): a clean environment (no GIT_* from the caller) and
+# fixed settings passed as GIT_CONFIG_COUNT pairs, so the argument lists stay as they are. The clone's own config and hooks are
+# sandbox-denyWrite, and these settings win over them anyway.
+$script:WtHostGitConfig = [ordered]@{   # spike: M7 (GIT_CONFIG_COUNT needs git 2.31+)
+  'protocol.allow' = 'never'; 'protocol.https.allow' = 'always'; 'protocol.ssh.allow' = 'always'; 'core.sshCommand' = 'ssh'
+  'core.fsmonitor' = 'false'; 'core.hooksPath' = '/dev/null'; 'submodule.recurse' = 'false'
+}
+
+function Get-WtHostGitEnv {
+  $e = Get-ApHostEnv
+  $i = 0
+  foreach ($k in $script:WtHostGitConfig.Keys) { $e["GIT_CONFIG_KEY_$i"] = $k; $e["GIT_CONFIG_VALUE_$i"] = $script:WtHostGitConfig[$k]; $i++ }
+  $e['GIT_CONFIG_COUNT'] = "$i"
+  $e
+}
+
+function Invoke-WtHostGit([string[]]$GitArgs) {
+  Invoke-ApExternal -Name 'git' -Arguments $GitArgs -Environment (Get-WtHostGitEnv) -CleanEnvironment
+}
+
 function Invoke-WtGit([string[]]$GitArgs) {
-  $r = Invoke-ApExternal -Name 'git' -Arguments $GitArgs
+  $r = Invoke-WtHostGit $GitArgs
   if ($r.ExitCode -ne 0) { throw (New-ApError -Id 'ApExternalError' -Message (Protect-ApText "git $($GitArgs -join ' ') exited $($r.ExitCode): $($r.StdErr.Trim())")) }
   $r
 }
 
 function Test-WtRef([string]$Clone, [string]$Ref) {
-  (Invoke-ApExternal -Name 'git' -Arguments @('-C', $Clone, 'rev-parse', '--verify', '--quiet', $Ref)).ExitCode -eq 0
+  (Invoke-WtHostGit @('-C', $Clone, 'rev-parse', '--verify', '--quiet', $Ref)).ExitCode -eq 0
 }
 
 # Brings a worktree on a branch up to origin/<branch> without losing work. Returns 0, or 5 when local and origin have diverged.
@@ -17,10 +37,10 @@ function Test-WtRef([string]$Clone, [string]$Ref) {
 function Update-WtBranch([string]$Clone, [string]$Path, [string]$Branch, [string[]]$Hard) {
   if (-not (Test-WtRef $Clone "origin/$Branch")) { return 0 }
   $hard = $Hard
-  $behind = Invoke-ApExternal -Name 'git' -Arguments ($hard + @('merge-base', '--is-ancestor', 'HEAD', "origin/$Branch"))
+  $behind = Invoke-WtHostGit ($hard + @('merge-base', '--is-ancestor', 'HEAD', "origin/$Branch"))
   if ($behind.ExitCode -eq 0) { [void](Invoke-WtGit ($hard + @('reset', '--hard', "origin/$Branch"))); return 0 }
   if ($behind.ExitCode -ne 1) { throw (New-ApError -Id 'ApExternalError' -Message (Protect-ApText "git merge-base exited $($behind.ExitCode): $($behind.StdErr.Trim())")) }
-  $ahead = Invoke-ApExternal -Name 'git' -Arguments ($hard + @('merge-base', '--is-ancestor', "origin/$Branch", 'HEAD'))
+  $ahead = Invoke-WtHostGit ($hard + @('merge-base', '--is-ancestor', "origin/$Branch", 'HEAD'))
   if ($ahead.ExitCode -eq 0) { return 0 }
   if ($ahead.ExitCode -ne 1) { throw (New-ApError -Id 'ApExternalError' -Message (Protect-ApText "git merge-base exited $($ahead.ExitCode): $($ahead.StdErr.Trim())")) }
   Write-Error "autopilot worktree: $Path has diverged from origin/$Branch; leaving it alone." -ErrorAction Continue

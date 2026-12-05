@@ -6,24 +6,30 @@
 # The only hosts the sandboxed shell may reach (plan decision: no config key, because validation rejects unknown keys; F33).
 $ApSandboxRegistries = @('registry.npmjs.org', 'pypi.org', 'files.pythonhosted.org')   # spike: M7
 
-# Commands that run outside the sandbox. An excluded command runs with no sandbox at all, so these are exact prefixes, never a
-# bare `git` or `gh` (`git -c alias.x='!cmd'`, `gh alias set --shell` and `gh extension` would run anything unsandboxed).
-# `git push origin *` rather than `git push *`: a push to a local path runs that repo's hooks on the host.
-# gh is read-only here: every GitHub write goes through `autopilot post` (covered by `autopilot *`), which reads bodies only
-# from the bodies folder. Unsandboxed gh could read any file and post it, so Get-ApDenyRules closes gh's file-reading flags
-# and makes `gh api` GET-only. issue edit / pr edit are for labels and reviewers. The list is what the rendered prompts use;
-# enforcement.Tests.ps1 checks every gh command in them. `gh pr merge *` is added only when merge is allowed in some repo.
-$ApSandboxExcludedCommands = @(   # spike: M7
-  'autopilot *'
-  'git push origin *'
-  'gh pr view *'
-  'gh pr diff *'
-  'gh issue view *'
-  'gh issue list *'
-  'gh issue edit *'
-  'gh pr edit *'
-  'gh api *'
+# Commands that run outside the sandbox (Task 12 ruling 3). An excluded command runs with no sandbox at all, so the list holds
+# only autopilot subcommands that check their own inputs and call git or gh with fixed arguments and a clean environment. Raw
+# git and gh never run outside the sandbox: an excluded `git push` inside a repo the agent made itself (`git init`, a hostile
+# .git/config, `cd`) runs that config's commands on the host, and unsandboxed gh can read any file and post it.
+# `autopilot merge *` is added only when merge is allowed in some repo. Everything else the agent runs stays sandboxed.
+$ApSandboxExcludedCommands = @(   # spike: M7 (pattern syntax as for Bash rules, spike M5)
+  'autopilot post *'
+  'autopilot push *'
+  'autopilot label *'
+  'autopilot read *'
+  'autopilot sandbox run *'
+  'autopilot sandbox build *'
+  'autopilot plan validate *'
+  'autopilot scope *'
+  'autopilot sweep'
+  'autopilot queue *'
+  'autopilot lock *'
+  'autopilot worktree prepare *'
+  'autopilot state audited *'
 )
+
+# The autopilot commands only the owner runs. Sandboxed they would fail anyway (no network, data dir not writable); denied,
+# the agent gets a plain refusal.
+$ApDeniedAutopilotCommands = @('apply', 'setup', 'run', 'resume', 'doctor', 'map')
 
 # True when merge.allowed is true in at least one configured repo (the queue still decides per repo).
 function Test-EnfMergeAllowed([System.Collections.IDictionary]$Config) {
@@ -33,6 +39,10 @@ function Test-EnfMergeAllowed([System.Collections.IDictionary]$Config) {
     if ($repo['merge'] -is [System.Collections.IDictionary] -and $repo['merge']['allowed'] -eq $true) { return $true }
   }
   $false
+}
+
+function Get-EnfExcludedCommands([System.Collections.IDictionary]$Config) {
+  [string[]](@($ApSandboxExcludedCommands) + @(if (Test-EnfMergeAllowed $Config) { 'autopilot merge *' }))
 }
 
 function Get-ApDenyRules {
@@ -50,10 +60,12 @@ function Get-ApDenyRules {
   foreach ($p in 'git -c *', 'git config *', 'git worktree *', 'git submodule *', 'gh alias *', 'gh extension *', 'gh auth *') { $rules.Add("Bash($p)") }
   # --web opens $BROWSER, which would run outside the sandbox through an excluded gh command.
   foreach ($p in 'gh *--web*', 'gh * -w', 'gh * -w *') { $rules.Add("Bash($p)") }
-  # gh's file-reading flags (bodies, fields, input, templates) and every gh api method but GET: gh runs outside the sandbox.
+  # Defence in depth (ruling 3: gh never runs outside the sandbox now): gh's file-reading flags and every gh api method but GET.
   foreach ($p in 'gh * --body-file*', 'gh * --body*', 'gh * -b*', 'gh * -F*', 'gh * --field*', 'gh * -f*', 'gh * --raw-field*',
     'gh * --input*', 'gh * --template*', 'gh * -T*', 'gh api * -X*', 'gh api -X*', 'gh api * --method*', 'gh api --method*') { $rules.Add("Bash($p)") }
-  if (-not (Test-EnfMergeAllowed $Config)) { $rules.Add('Bash(gh pr merge *)') }
+  $rules.Add('Bash(gh pr merge *)')
+  foreach ($c in $ApDeniedAutopilotCommands) { $rules.Add("Bash(autopilot $c*)") }
+  if (-not (Test-EnfMergeAllowed $Config)) { $rules.Add('Bash(autopilot merge*)') }
   foreach ($c in @((Get-ApPlatformDefaults).DenyCommands)) { $rules.Add("Bash($c *)") }
   # The Edit/Write and Read tools are not Bash, so the Seatbelt lists may not bind them: deny the same paths as tool rules.
   # `//` starts an absolute path in a permission rule.   # spike: M5
@@ -63,13 +75,17 @@ function Get-ApDenyRules {
   [string[]]@($rules | Select-Object -Unique)
 }
 
-# Edit/Write allow rules for the bodies folder and every worktree, so the tools need no prompt there.   # spike: M5
+# The allow rules for a run in `--permission-mode dontAsk` (ruling 3 item 9; Task 14A passes the flag): in dontAsk, anything
+# not allowed is refused without a prompt. Sandboxed Bash is allowed by autoAllowBashIfSandboxed; the excluded autopilot
+# commands are allowed here by name; Edit/Write only in the bodies folder and the worktrees; Read in the workspace and the
+# data dir (briefs and generated prompts). Deny rules still win over these.   # spike: M2 (dontAsk), M5 (rule syntax)
 function Get-ApAllowRules {
   [CmdletBinding()]
   [OutputType([string[]])]
   param([Parameter(Mandatory)][System.Collections.IDictionary]$Config)
   $fs = Get-EnfSandboxPaths $Config
-  [string[]]@("Edit(/$($fs.Bodies)/**)", "Edit(/$($fs.Workspace)/*/.wt/**)")
+  [string[]](@(Get-EnfExcludedCommands $Config | ForEach-Object { "Bash($_)" }) +
+    @("Edit(/$($fs.Bodies)/**)", "Edit(/$($fs.Workspace)/*/.wt/**)", "Read(/$($fs.Workspace)/**)", "Read(/$($fs.Data)/**)"))
 }
 
 # Parses settings.json text. Empty text (no file) is an empty map; anything that is not a JSON object returns $null.
@@ -172,16 +188,18 @@ function Get-EnfSandboxPaths([System.Collections.IDictionary]$Config) {
   $paths = Get-ApPaths
   $w = Resolve-EnfSandboxPath ([string]$Config['workspace'])
   $bodies = Resolve-EnfSandboxPath (Get-ApBodiesDir -Config $Config)
+  $data = Resolve-EnfSandboxPath $paths.Home
   $allowWrite = @("$w/*/.wt/**", "$bodies/**", (Resolve-EnfSandboxPath $plat.TempDir)) +
     @('objects/**', 'refs/**', 'logs/**', 'worktrees/**', 'packed-refs*' | ForEach-Object { "$w/*/.git/$_" })
   $denyWrite = @('config', 'hooks/**', 'info/**', 'modules/**', 'worktrees/*/config.worktree', 'worktrees/*/gitdir', 'worktrees/*/commondir' |
       ForEach-Object { "$w/*/.git/$_" }) + @("$w/**/.wt/*/.git") +
     @(@($plat.SandboxDenyWritePaths) + @($defaults.ExtraSandboxDenyPaths) | ForEach-Object { Resolve-EnfSandboxPath $_ }) +
-    @((Resolve-EnfSandboxPath $paths.Config), (Resolve-EnfSandboxPath $paths.State))   # audits go through `autopilot state audited`
+    @("$data/**")   # config, state, prompts, briefs: only autopilot writes there (audits through `autopilot state audited`)
   $denyRead = @(@($plat.SecretReadDenyPaths) + @($defaults.ExtraSandboxDenyPaths) | ForEach-Object { Resolve-EnfSandboxPath $_ })
   @{
     Workspace  = $w
     Bodies     = $bodies
+    Data       = $data
     AllowWrite = [string[]]@($allowWrite | Select-Object -Unique)
     DenyWrite  = [string[]]@($denyWrite | Select-Object -Unique)
     DenyRead   = [string[]]@($denyRead | Select-Object -Unique)
@@ -201,7 +219,7 @@ function Get-ApAgentShellSandboxSettings {
   if ($shell -ne $true) { return $null }
 
   $fs = Get-EnfSandboxPaths $Config
-  $excluded = @($ApSandboxExcludedCommands) + @(if (Test-EnfMergeAllowed $Config) { 'gh pr merge *' })
+  $excluded = Get-EnfExcludedCommands $Config
 
   [ordered]@{   # spike: M7 (key names and path forms)
     enabled                  = $true

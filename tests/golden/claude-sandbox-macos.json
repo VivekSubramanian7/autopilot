@@ -4,15 +4,19 @@
   "allowUnsandboxedCommands": false,
   "failIfUnavailable": true,
   "excludedCommands": [
-    "autopilot *",
-    "git push origin *",
-    "gh pr view *",
-    "gh pr diff *",
-    "gh issue view *",
-    "gh issue list *",
-    "gh issue edit *",
-    "gh pr edit *",
-    "gh api *"
+    "autopilot post *",
+    "autopilot push *",
+    "autopilot label *",
+    "autopilot read *",
+    "autopilot sandbox run *",
+    "autopilot sandbox build *",
+    "autopilot plan validate *",
+    "autopilot scope *",
+    "autopilot sweep",
+    "autopilot queue *",
+    "autopilot lock *",
+    "autopilot worktree prepare *",
+    "autopilot state audited *"
   ],
   "filesystem": {
     "allowWrite": [
@@ -37,16 +41,32 @@
       "<HOME>/.gitconfig",
       "<HOME>/.config/git/**",
       "<HOME>/.config/gh/**",
+      "<HOME>/.claude/**",
+      "<HOME>/.claude.json",
+      "<HOME>/.zshenv",
+      "<HOME>/.zprofile",
+      "<HOME>/.zshrc",
+      "<HOME>/.zlogin",
+      "<HOME>/.bash_profile",
+      "<HOME>/.bashrc",
+      "<HOME>/.profile",
       "<HOME>/Library/LaunchAgents/**",
       "<HOME>/.colima/**",
-      "<DATA>/config.yaml",
-      "<DATA>/state.json"
+      "<DATA>/**"
     ],
     "denyRead": [
       "<HOME>/.config/gh",
       "<HOME>/.claude*",
       "<HOME>/.ssh",
       "<HOME>/Library/Keychains",
+      "<HOME>/.netrc",
+      "<HOME>/.git-credentials",
+      "<HOME>/.npmrc",
+      "<HOME>/.pypirc",
+      "<HOME>/.docker",
+      "<HOME>/.aws",
+      "<HOME>/.gnupg",
+      "<HOME>/.config/gcloud",
       "<HOME>/.colima/**"
     ]
   },

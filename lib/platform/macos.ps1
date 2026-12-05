@@ -15,10 +15,14 @@ function Get-ApPlatformPaths {
     DefaultWorkspace   = Join-Path $HOME 'agent/repos'
     TempDir            = [IO.Path]::GetTempPath()
     ClaudeSettingsPath = Join-Path $HOME '.claude/settings.json'
-    SecretReadDenyPaths = @('~/.config/gh', '~/.claude*', '~/.ssh', '~/Library/Keychains')
-    # Home paths the agent's shell must never write: git and gh settings (they would run code outside the sandbox through
-    # `git push` or host git) and the LaunchAgents folder (code that would start at the next login).
-    SandboxDenyWritePaths = @('~/.gitconfig', '~/.config/git/**', '~/.config/gh/**', '~/Library/LaunchAgents/**')
+    # Credential stores the agent must never read (Task 12 ruling 3 item 10).
+    SecretReadDenyPaths = @('~/.config/gh', '~/.claude*', '~/.ssh', '~/Library/Keychains', '~/.netrc', '~/.git-credentials', '~/.npmrc',
+      '~/.pypirc', '~/.docker', '~/.aws', '~/.gnupg', '~/.config/gcloud')
+    # Home paths the agent must never write (ruling 3 item 9): git and gh settings (host git and gh read them), Claude Code's
+    # own settings (its permissions and sandbox), the shell start-up files and the LaunchAgents folder (code that runs later,
+    # outside the sandbox).
+    SandboxDenyWritePaths = @('~/.gitconfig', '~/.config/git/**', '~/.config/gh/**', '~/.claude/**', '~/.claude.json',
+      '~/.zshenv', '~/.zprofile', '~/.zshrc', '~/.zlogin', '~/.bash_profile', '~/.bashrc', '~/.profile', '~/Library/LaunchAgents/**')
   }
 }
 
