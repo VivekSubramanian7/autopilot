@@ -1,0 +1,63 @@
+{
+  "enabled": true,
+  "autoAllowBashIfSandboxed": true,
+  "allowUnsandboxedCommands": false,
+  "failIfUnavailable": true,
+  "excludedCommands": [
+    "autopilot *",
+    "git push origin *",
+    "gh pr create *",
+    "gh pr edit *",
+    "gh pr comment *",
+    "gh pr view *",
+    "gh pr diff *",
+    "gh issue view *",
+    "gh issue list *",
+    "gh issue edit *",
+    "gh issue comment *",
+    "gh api *"
+  ],
+  "filesystem": {
+    "allowWrite": [
+      "<W>/**/.wt/**",
+      "<TMP>",
+      "<W>/*/.git/objects/**",
+      "<W>/*/.git/refs/**",
+      "<W>/*/.git/logs/**",
+      "<W>/*/.git/worktrees/**",
+      "<W>/*/.git/packed-refs*"
+    ],
+    "denyWrite": [
+      "<W>/*/.git/config",
+      "<W>/*/.git/hooks/**",
+      "<W>/*/.git/info/**",
+      "<W>/*/.git/modules/**",
+      "<W>/*/.git/worktrees/*/config.worktree",
+      "<W>/*/.git/worktrees/*/gitdir",
+      "<W>/*/.git/worktrees/*/commondir",
+      "<W>/**/.wt/*/.git",
+      "<HOME>/.gitconfig",
+      "<HOME>/.config/git/**",
+      "<HOME>/.config/gh/**",
+      "<HOME>/Library/LaunchAgents/**",
+      "<HOME>/.colima/**",
+      "<DATA>/config.yaml",
+      "<DATA>/state.json"
+    ],
+    "denyRead": [
+      "<HOME>/.config/gh",
+      "<HOME>/.claude*",
+      "<HOME>/.ssh",
+      "<HOME>/Library/Keychains",
+      "<HOME>/.colima/**"
+    ]
+  },
+  "network": {
+    "allowedDomains": [
+      "registry.npmjs.org",
+      "pypi.org",
+      "files.pythonhosted.org"
+    ],
+    "allowLocalBinding": false
+  }
+}

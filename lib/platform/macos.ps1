@@ -16,6 +16,9 @@ function Get-ApPlatformPaths {
     TempDir            = [IO.Path]::GetTempPath()
     ClaudeSettingsPath = Join-Path $HOME '.claude/settings.json'
     SecretReadDenyPaths = @('~/.config/gh', '~/.claude*', '~/.ssh', '~/Library/Keychains')
+    # Home paths the agent's shell must never write: git and gh settings (they would run code outside the sandbox through
+    # `git push` or host git) and the LaunchAgents folder (code that would start at the next login).
+    SandboxDenyWritePaths = @('~/.gitconfig', '~/.config/git/**', '~/.config/gh/**', '~/Library/LaunchAgents/**')
   }
 }
 

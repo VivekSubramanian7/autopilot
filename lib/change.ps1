@@ -47,6 +47,9 @@ function Invoke-ApChange {
   switch ($Change['Area']) {
     'label' { Invoke-LabelChange $Change }
     'log-issue' { Invoke-LogIssueChange $Change }
+    'claude-deny' { Invoke-EnfDenyChange $Change }      # enforcement.ps1
+    'claude-sandbox' { Invoke-EnfSandboxChange $Change }
+    'ruleset' { Invoke-EnfRulesetChange $Change }
     default { throw "Unknown change area '$($Change['Area'])'." }
   }
 }
