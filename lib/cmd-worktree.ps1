@@ -17,7 +17,7 @@ function Invoke-WtGit([string[]]$GitArgs) {
 }
 
 function Test-WtRef([string]$Clone, [string]$Ref) {
-  (Invoke-WtHostGit @('-C', $Clone, 'rev-parse', '--verify', '--quiet', $Ref)).ExitCode -eq 0
+  (Invoke-WtHostGit ((Get-ApCloneGit $Clone) + @('rev-parse', '--verify', '--quiet', $Ref))).ExitCode -eq 0
 }
 
 # Brings a worktree on a branch up to origin/<branch> without losing work. Returns 0, or 5 when local and origin have diverged.
@@ -66,7 +66,7 @@ function Invoke-ApWorktreePrepareCommand {
       if ($ref -and $ref -cmatch '^-|[\s\x00-\x1f]|\.\.') { throw (New-ApError -Id 'ApWorktreeError' -Message "Refusing the ref name '$ref'.") }
     }
 
-    [void](Invoke-WtGit @('-C', $clone, 'fetch', '--prune'))
+    [void](Invoke-WtGit ((Get-ApCloneGit $clone) + @('fetch', '--prune')))
     if (Test-Path -LiteralPath $path) {
       # Host git never reads the worktree's own .git (the sandbox can write it): the admin dir comes from the clone's back-pointer.
       $admin = Get-WtAdminDir $clone $path
@@ -82,8 +82,8 @@ function Invoke-ApWorktreePrepareCommand {
       }
       switch ($mode) {
         'fork' {
-          [void](Invoke-WtGit @('-C', $clone, 'fetch', 'origin', "pull/$($full.Number)/head"))
-          $sha = ([string](Invoke-WtGit @('-C', $clone, 'rev-parse', 'FETCH_HEAD')).StdOut).Trim()   # FETCH_HEAD is per clone, so pin it
+          [void](Invoke-WtGit ((Get-ApCloneGit $clone) + @('fetch', 'origin', "pull/$($full.Number)/head")))
+          $sha = ([string](Invoke-WtGit ((Get-ApCloneGit $clone) + @('rev-parse', 'FETCH_HEAD'))).StdOut).Trim()   # FETCH_HEAD is per clone, so pin it
           [void](Invoke-WtGit ($hard + @('reset', '--hard', $sha)))
         }
         # Fast-forward only; a never-pushed branch or local commits ahead of origin are kept (F26).
@@ -92,20 +92,20 @@ function Invoke-ApWorktreePrepareCommand {
     } else {
       switch ($mode) {
         'fork' {
-          [void](Invoke-WtGit @('-C', $clone, 'fetch', 'origin', "pull/$($full.Number)/head"))
-          [void](Invoke-WtGit @('-C', $clone, 'worktree', 'add', '--detach', $path, 'FETCH_HEAD'))
+          [void](Invoke-WtGit ((Get-ApCloneGit $clone) + @('fetch', 'origin', "pull/$($full.Number)/head")))
+          [void](Invoke-WtGit ((Get-ApCloneGit $clone) + @('worktree', 'add', '--detach', $path, 'FETCH_HEAD')))
         }
-        'detached' { [void](Invoke-WtGit @('-C', $clone, 'worktree', 'add', '--detach', $path, "origin/$default")) }
+        'detached' { [void](Invoke-WtGit ((Get-ApCloneGit $clone) + @('worktree', 'add', '--detach', $path, "origin/$default"))) }
         default {
           if ($full.Kind -eq 'pr' -or (Test-WtRef $clone "refs/heads/$branch")) {
-            [void](Invoke-WtGit @('-C', $clone, 'worktree', 'add', $path, $branch))
+            [void](Invoke-WtGit ((Get-ApCloneGit $clone) + @('worktree', 'add', $path, $branch)))
             $admin = Get-WtAdminDir $clone $path
             if (-not $admin) { throw (New-ApError -Id 'ApWorktreeError' -Message "The new worktree $path is not registered by the clone.") }
             $code = Update-WtBranch $clone $path $branch (Get-WtHardGit $admin $path)   # an existing local branch may be stale
             if ($code) { return $code }
           }
-          elseif (Test-WtRef $clone "origin/$branch") { [void](Invoke-WtGit @('-C', $clone, 'worktree', 'add', '-b', $branch, $path, "origin/$branch")) }
-          else { [void](Invoke-WtGit @('-C', $clone, 'worktree', 'add', '-b', $branch, $path, "origin/$default")) }
+          elseif (Test-WtRef $clone "origin/$branch") { [void](Invoke-WtGit ((Get-ApCloneGit $clone) + @('worktree', 'add', '-b', $branch, $path, "origin/$branch"))) }
+          else { [void](Invoke-WtGit ((Get-ApCloneGit $clone) + @('worktree', 'add', '-b', $branch, $path, "origin/$default"))) }
         }
       }
     }

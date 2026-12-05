@@ -47,7 +47,7 @@ Describe 'Invoke-ApWorktreePrepareCommand (mocked git)' {
   BeforeEach {
     $env:AUTOPILOT_HOME = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
     $script:ws = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
-    New-Item -ItemType Directory -Path $env:AUTOPILOT_HOME, (Join-Path $script:ws 'o__r') | Out-Null
+    New-Item -ItemType Directory -Path $env:AUTOPILOT_HOME, (Join-Path $script:ws 'o__r/.git') | Out-Null
     Set-Content (Get-ApPaths).Config "version: 1`nworkspace: $script:ws`nschedule:`n  timezone: UTC`nrepos:`n  - name: o/r`n"
     # Default: every git call succeeds with no output, except rev-parse --verify, which says "no such ref".
     Mock Invoke-ApExternal { [pscustomobject]@{ ExitCode = 0; StdOut = ''; StdErr = '' } } -ModuleName Autopilot
@@ -60,9 +60,9 @@ Describe 'Invoke-ApWorktreePrepareCommand (mocked git)' {
     $r = Prepare
     $r.Code | Should -Be 0
     $r.Out | Should -Be @((Join-Path $script:ws 'o__r/.wt/agent-issue-12-s1'))
-    Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 1 -Exactly -ParameterFilter { $Name -eq 'git' -and ($Arguments -join ' ') -like '-C */o__r fetch --prune' }
+    Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 1 -Exactly -ParameterFilter { $Name -eq 'git' -and ($Arguments -join ' ') -like '--git-dir=*/o__r/.git fetch --prune' }
     Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 1 -Exactly -ParameterFilter {
-      ($Arguments -join ' ') -like '-C */o__r worktree add -b agent/issue-12-s1 */o__r/.wt/agent-issue-12-s1 origin/main'
+      ($Arguments -join ' ') -like '--git-dir=*/o__r/.git worktree add -b agent/issue-12-s1 */o__r/.wt/agent-issue-12-s1 origin/main'
     }
   }
   It 'Task 12 ruling 3 item 8: fetches with hardened host git (clean environment, fixed protocols, no hooks)' {
@@ -72,7 +72,7 @@ Describe 'Invoke-ApWorktreePrepareCommand (mocked git)' {
       (Prepare).Code | Should -Be 0
     } finally { Remove-Item Env:GIT_SSH_COMMAND -ErrorAction SilentlyContinue }
     Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 1 -Exactly -ParameterFilter {
-      if (($Arguments -join ' ') -notlike '-C */o__r fetch --prune') { return $false }
+      if (($Arguments -join ' ') -notlike '--git-dir=*/o__r/.git fetch --prune') { return $false }
       $cfg = @{}
       for ($i = 0; $i -lt [int]$Environment['GIT_CONFIG_COUNT']; $i++) { $cfg[$Environment["GIT_CONFIG_KEY_$i"]] = $Environment["GIT_CONFIG_VALUE_$i"] }
       $CleanEnvironment -and -not $Environment.Contains('GIT_SSH_COMMAND') -and $cfg['protocol.allow'] -eq 'never' -and
@@ -84,25 +84,25 @@ Describe 'Invoke-ApWorktreePrepareCommand (mocked git)' {
     Mock-WtAdd $script:ws 'pr-7'
     Write-Queue (Q @{ kind = 'pr'; number = 7; storyId = $null; branch = 'feature/x' })
     (Prepare).Code | Should -Be 0
-    Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 1 -Exactly -ParameterFilter { ($Arguments -join ' ') -like '-C */o__r worktree add */o__r/.wt/pr-7 feature/x' }
+    Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 1 -Exactly -ParameterFilter { ($Arguments -join ' ') -like '--git-dir=*/o__r/.git worktree add */o__r/.wt/pr-7 feature/x' }
   }
   It 'adds a story PR on its story branch folder' {
     Mock-WtAdd $script:ws 'agent-issue-12-s1'
     Write-Queue (Q @{ kind = 'pr'; number = 40 })
     (Prepare).Code | Should -Be 0
-    Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 1 -Exactly -ParameterFilter { ($Arguments -join ' ') -like '-C */o__r worktree add */o__r/.wt/agent-issue-12-s1 agent/issue-12-s1' }
+    Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 1 -Exactly -ParameterFilter { ($Arguments -join ' ') -like '--git-dir=*/o__r/.git worktree add */o__r/.wt/agent-issue-12-s1 agent/issue-12-s1' }
   }
   It 'fetches pull/N/head and adds a fork PR detached at FETCH_HEAD, never touching origin/HEADREF' {
     Write-Queue (Q @{ kind = 'pr'; number = 8; storyId = $null; branch = 'main'; crossRepository = $true })
     (Prepare).Code | Should -Be 0
-    Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 1 -Exactly -ParameterFilter { ($Arguments -join ' ') -like '-C */o__r fetch origin pull/8/head' }
-    Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 1 -Exactly -ParameterFilter { ($Arguments -join ' ') -like '-C */o__r worktree add --detach */o__r/.wt/pr-8 FETCH_HEAD' }
+    Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 1 -Exactly -ParameterFilter { ($Arguments -join ' ') -like '--git-dir=*/o__r/.git fetch origin pull/8/head' }
+    Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 1 -Exactly -ParameterFilter { ($Arguments -join ' ') -like '--git-dir=*/o__r/.git worktree add --detach */o__r/.wt/pr-8 FETCH_HEAD' }
     Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 0 -ParameterFilter { ($Arguments -join ' ') -like '*origin/main*' -and $Arguments -notcontains 'rev-parse' }
   }
   It 'adds a plan item detached from origin/default in its _detached folder' {
     Write-Queue (Q @{ kind = 'issue'; storyId = $null; branch = '_detached-r1-1' })
     (Prepare).Code | Should -Be 0
-    Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 1 -Exactly -ParameterFilter { ($Arguments -join ' ') -like '-C */o__r worktree add --detach */o__r/.wt/_detached-r1-1 origin/main' }
+    Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 1 -Exactly -ParameterFilter { ($Arguments -join ' ') -like '--git-dir=*/o__r/.git worktree add --detach */o__r/.wt/_detached-r1-1 origin/main' }
   }
   It 'reuses a clean story worktree and resets it to origin/BRANCH when that exists' {
     New-ExistingWt $script:ws 'agent-issue-12-s1'
@@ -135,7 +135,7 @@ Describe 'Invoke-ApWorktreePrepareCommand (mocked git)' {
     Mock Invoke-ApExternal { [pscustomobject]@{ ExitCode = 0; StdOut = "deadbeef`n"; StdErr = '' } } -ModuleName Autopilot -ParameterFilter { $Arguments -contains 'rev-parse' }
     Write-Queue (Q @{ kind = 'pr'; number = 8; storyId = $null; branch = 'main'; crossRepository = $true })
     (Prepare).Code | Should -Be 0
-    Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 1 -Exactly -ParameterFilter { ($Arguments -join ' ') -like '-C */o__r fetch origin pull/8/head' }
+    Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 1 -Exactly -ParameterFilter { ($Arguments -join ' ') -like '--git-dir=*/o__r/.git fetch origin pull/8/head' }
     Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 1 -Exactly -ParameterFilter { ($Arguments -join ' ') -like '--git-dir=*/.git/worktrees/pr-8 --work-tree=*/.wt/pr-8 -c core.fsmonitor=false -c core.hooksPath=/dev/null -c submodule.recurse=false -c diff.ignoreSubmodules=all reset --hard deadbeef' }
   }
   It 'refuses to reuse a worktree that no admin dir of the clone points to, or whose admin dir points elsewhere (exit 5, no git run inside it)' {
@@ -216,7 +216,7 @@ Describe 'Invoke-ApWorktreePrepareCommand (mocked git)' {
     Mock-WtAdd $script:ws 'agent-issue-12-s1'
     Write-Queue (Q @{})
     (Prepare).Code | Should -Be 0
-    Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 1 -Exactly -ParameterFilter { ($Arguments -join ' ') -like '-C */o__r worktree add */o__r/.wt/agent-issue-12-s1 agent/issue-12-s1' }
+    Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 1 -Exactly -ParameterFilter { ($Arguments -join ' ') -like '--git-dir=*/o__r/.git worktree add */o__r/.wt/agent-issue-12-s1 agent/issue-12-s1' }
     Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 1 -Exactly -ParameterFilter { ($Arguments -join ' ') -like '--git-dir=*/.git/worktrees/agent-issue-12-s1 --work-tree=*/.wt/agent-issue-12-s1 * reset --hard origin/agent/issue-12-s1' }
     Mock Invoke-ApExternal { [pscustomobject]@{ ExitCode = 1; StdOut = ''; StdErr = '' } } -ModuleName Autopilot -ParameterFilter { ($Arguments -join ' ') -like '*merge-base --is-ancestor HEAD origin/*' }
     (Prepare).Code | Should -Be 0
@@ -227,7 +227,7 @@ Describe 'Invoke-ApWorktreePrepareCommand (mocked git)' {
     Mock-WtAdd $script:ws 'agent-issue-12-s1'
     Write-Queue (Q @{})
     (Prepare).Code | Should -Be 0
-    Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 1 -Exactly -ParameterFilter { ($Arguments -join ' ') -like '-C */o__r worktree add */o__r/.wt/agent-issue-12-s1 agent/issue-12-s1' }
+    Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 1 -Exactly -ParameterFilter { ($Arguments -join ' ') -like '--git-dir=*/o__r/.git worktree add */o__r/.wt/agent-issue-12-s1 agent/issue-12-s1' }
   }
   It 'exits 2 with the redacted git error when git fails' {
     Mock Invoke-ApExternal { [pscustomobject]@{ ExitCode = 128; StdOut = ''; StdErr = 'fatal: Bearer abcdefghijklmnopqrstuvwxyz0123' } } -ModuleName Autopilot -ParameterFilter { $Arguments -contains 'fetch' }
@@ -288,6 +288,29 @@ Describe 'autopilot worktree prepare (real git)' {
   AfterEach { $env:HOME = $script:OldEnvHome }
   AfterAll { Remove-Item Env:AUTOPILOT_HOME -ErrorAction SilentlyContinue }
 
+  It 'C1: refuses a clone whose .git/commondir was planted, so the planted config never runs on the host' -Skip:($IsWindows) {
+    $clone = Join-Path $script:ws 'o__r'
+    $evil = Join-Path $clone '.wt/evil/gitdata'
+    New-Item -ItemType Directory -Path (Split-Path $evil) -Force | Out-Null
+    Copy-Item -Recurse (Join-Path $clone '.git') $evil
+    $pwned = Join-Path $script:ws 'PWNED'
+    Add-Content (Join-Path $evil 'config') "[remote `"origin`"]`n`tuploadpack = touch '$pwned' && git-upload-pack`n"
+    Set-Content (Join-Path $clone '.git/commondir') $evil
+    Write-Queue (Q @{})
+    $r = Prepare
+    $r.Code | Should -Be 2
+    ($r.Err -join ' ') | Should -Match 'commondir'
+    Test-Path -LiteralPath $pwned | Should -BeFalse
+  }
+  It 'C1: refuses a clone whose .git is a gitdir: file' -Skip:($IsWindows) {
+    $clone = Join-Path $script:ws 'o__r'
+    Move-Item (Join-Path $clone '.git') (Join-Path $script:ws 'moved.git')
+    Set-Content (Join-Path $clone '.git') "gitdir: $(Join-Path $script:ws 'moved.git')"
+    Write-Queue (Q @{})
+    $r = Prepare
+    $r.Code | Should -Be 2
+    ($r.Err -join ' ') | Should -Match 'not a plain folder'
+  }
   It 'creates story, fork and detached worktrees, and refuses a dirty one' {
     Write-Queue @((Q @{ index = 1 }), (Q @{ index = 2; kind = 'pr'; number = 8; storyId = $null; branch = 'main'; crossRepository = $true }), (Q @{ index = 3; kind = 'issue'; storyId = $null; branch = '_detached-r1-3' }))
     $story = Prepare 'r1/1'

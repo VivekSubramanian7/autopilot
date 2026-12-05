@@ -149,7 +149,7 @@ Describe 'Invoke-ApMap' {
     (Map).Code | Should -Be 0
     Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 0 -ParameterFilter { $Name -eq 'git' -and ($Arguments -contains 'checkout' -or $Arguments -contains 'switch') }
     Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 1 -Exactly -ParameterFilter {
-      ($Arguments -join ' ') -like '-C */o__r worktree add -b agent/knowledge-map */o__r/.wt/agent-knowledge-map origin/main'
+      ($Arguments -join ' ') -like '--git-dir=*/o__r/.git worktree add -b agent/knowledge-map */o__r/.wt/agent-knowledge-map origin/main'
     }
     (G $script:clone symbolic-ref --short HEAD) | Should -Be 'main'
     (G $script:clone status --porcelain -- . ':!.wt') | Should -BeNullOrEmpty   # .wt/ holds the worktrees
@@ -309,7 +309,7 @@ Describe 'Invoke-ApMap' {
     G $script:clone update-ref refs/remotes/origin/agent/knowledge-map-20261205 HEAD | Out-Null
     (Map).Code | Should -Be 0
     Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 1 -Exactly -ParameterFilter {
-      ($Arguments -join ' ') -like '-C */o__r worktree add -b agent/knowledge-map-20261205-2 */o__r/.wt/agent-knowledge-map-20261205-2 origin/main'
+      ($Arguments -join ' ') -like '--git-dir=*/o__r/.git worktree add -b agent/knowledge-map-20261205-2 */o__r/.wt/agent-knowledge-map-20261205-2 origin/main'
     }
     Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 1 -Exactly -ParameterFilter { $Name -eq 'gh' -and $Arguments -contains 'agent/knowledge-map-20261205-2' }
   }

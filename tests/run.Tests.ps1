@@ -88,19 +88,41 @@ Describe 'Invoke-ApRun' {
     $script:store['consecutiveFailures'] | Should -Be 0
     (RunsLog) | Should -Match ' skipped:no-run-prompt$'
   }
-  It 'the happy path: claude under the process-group wrapper, the exact arguments, workspace, 4h30m, a timestamped log' {
+  It 'the happy path: claude under the process-group wrapper, the exact arguments, a per-run folder, 4h30m, a timestamped log' {
     Run | Should -Be 0
     Should -Invoke Invoke-ApExternalStreaming -ModuleName Autopilot -Times 1 -Exactly -ParameterFilter {
       $expected = [string[]](@('--', 'claude', '-p', $script:prompt, '--model', 'haiku') + $ApClaudeHeadlessArgs)
       $Name -eq '/wrap' -and
       ($Arguments -join "`0") -ceq ($expected -join "`0") -and $Arguments.Count -eq $expected.Count -and
-      $WorkingDirectory -eq $script:ws -and
+      $WorkingDirectory -like (Join-Path (Get-ApPaths).Home 'lead/20261207-100000-*') -and
       $Timeout -eq [timespan]::FromMinutes(270) -and
       $LogPath -eq (Join-Path (Get-ApPaths).Logs '20261207-100000.log')
     }
     (RunsLog) | Should -BeExactly "2026-12-07T10:00:00+00:00 exit 0 $(Join-Path (Get-ApPaths).Logs '20261207-100000.log')"
     $script:store['lastRun'].exitCode | Should -Be 0
     $script:store['lastRun'].log | Should -Be (Join-Path (Get-ApPaths).Logs '20261207-100000.log')
+  }
+  It 'C1: the run lead starts in a fresh per-run folder in the data dir, never the workspace or under it' {
+    $script:seenCwd = $null
+    Mock Invoke-ApExternalStreaming -ModuleName Autopilot -MockWith {
+      $script:seenCwd = @{ Path = $WorkingDirectory; Existed = (Test-Path -LiteralPath $WorkingDirectory -PathType Container) }
+      @{ ExitCode = 0; TimedOut = $false }
+    }
+    Run | Should -Be 0
+    $cwd = [IO.Path]::GetFullPath($script:seenCwd.Path).TrimEnd('/')
+    $ws = [IO.Path]::GetFullPath($script:ws).TrimEnd('/')
+    $cwd | Should -Not -Be $ws
+    $cwd.StartsWith("$ws/", [StringComparison]::Ordinal) | Should -BeFalse
+    $cwd.StartsWith("$([IO.Path]::GetFullPath((Get-ApPaths).Home).TrimEnd('/'))/", [StringComparison]::Ordinal) | Should -BeTrue
+    $script:seenCwd.Existed | Should -BeTrue
+    @(Get-ChildItem -LiteralPath $cwd -Force -ErrorAction SilentlyContinue).Count | Should -Be 0
+  }
+  It 'C1: refuses to start the run lead when the data dir lies inside the workspace (no failure counted)' {
+    Set-Content (Get-ApPaths).Config "version: 1`nworkspace: $(Split-Path -Parent $env:AUTOPILOT_HOME)`nrepos:`n  - name: o/r`nschedule:`n  timezone: UTC`n"
+    Run | Should -Be 1
+    Should -Invoke Invoke-ApExternalStreaming -ModuleName Autopilot -Times 0 -Exactly
+    $script:store['consecutiveFailures'] | Should -Be 0
+    (RunsLog) | Should -Match ' skipped:unsafe-cwd$'
   }
   It 'passes the prompt as one argument element (ruling 5)' {
     Run | Out-Null

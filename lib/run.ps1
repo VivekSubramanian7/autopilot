@@ -17,6 +17,26 @@ function Add-ApRunsLogLine([DateTimeOffset]$At, [string]$Outcome, [string]$Log) 
   [IO.File]::AppendAllText((Join-Path $logs 'runs.log'), (Protect-ApText $line) + "`n", [Text.UTF8Encoding]::new($false))
 }
 
+# True when Path is Root or lies under it, compared as real paths (through the deepest existing folder: /var and /tmp are links on macOS).
+function Test-RunPathWithin([string]$Path, [string]$Root) {
+  $a = (Resolve-EnfSandboxPath ([IO.Path]::GetFullPath($Path))).TrimEnd('/', '\')
+  $b = (Resolve-EnfSandboxPath $Root).TrimEnd('/', '\')
+  $sep = [string][IO.Path]::DirectorySeparatorChar
+  $cmp = if ($sep -eq '\') { [StringComparison]::OrdinalIgnoreCase } else { [StringComparison]::Ordinal }
+  $a.Equals($b, $cmp) -or $a.StartsWith($b + $sep, $cmp)
+}
+
+# A fresh, empty folder for the run lead to start in: <data>/lead/<stamp>-<random>. Throws when it would lie in the workspace.
+function New-ApRunLeadDir([string]$Workspace, [DateTimeOffset]$Stamp) {
+  $root = Join-Path (Get-ApPaths).Home 'lead'
+  $dir = Join-Path $root "$($Stamp.ToString('yyyyMMdd-HHmmss', [cultureinfo]::InvariantCulture))-$([guid]::NewGuid().ToString('N').Substring(0, 8))"
+  if ($Workspace -and (Test-RunPathWithin $dir $Workspace)) {
+    throw (New-ApError -Id 'ApConfigError' -Message "The run lead's folder $dir would lie inside the workspace $Workspace; move the workspace out of the data dir's parent folders.")
+  }
+  [void](New-Item -ItemType Directory -Path $dir -Force)
+  [IO.Path]::GetFullPath($dir)
+}
+
 function Invoke-ApRun {
   [CmdletBinding()]
   [OutputType([int])]
@@ -60,6 +80,16 @@ function Invoke-ApRun {
     return 1
   }
 
+  # C1: the run lead never starts in the workspace. Claude Code's sandbox lets the shell write its working directory, so the
+  # lead starts in a fresh, empty per-run folder in the data dir (denyWrite for the sandbox), which holds no clone. The prompt
+  # and briefs name every path absolutely.   # spike: M7 (the sandbox's default write area is the working directory)
+  try { $leadDir = New-ApRunLeadDir -Workspace ([string]$config['workspace']) -Stamp $stamp }
+  catch {
+    Write-Error -Message (Protect-ApText "autopilot run: $($_.Exception.Message)") -ErrorAction Continue
+    Add-ApRunsLogLine $stamp 'skipped:unsafe-cwd' $null
+    return 1
+  }
+
   $prompt = [IO.File]::ReadAllText($promptPath)
   $log = Join-Path $paths.Logs "$($stamp.ToString('yyyyMMdd-HHmmss', [cultureinfo]::InvariantCulture)).log"
   # The prompt is one argument element; nothing here goes through a shell. The wrapper makes claude lead its own process
@@ -69,7 +99,7 @@ function Invoke-ApRun {
   $timeout = (ConvertFrom-ApDuration ([string]$config['run']['max_duration'])) + [TimeSpan]::FromMinutes(30)
   $started = @{ Id = 0; Reaped = $false }
   try {
-    $result = Invoke-ApExternalStreaming -Name $command[0] -Arguments @($command | Select-Object -Skip 1) -WorkingDirectory ([string]$config['workspace']) `
+    $result = Invoke-ApExternalStreaming -Name $command[0] -Arguments @($command | Select-Object -Skip 1) -WorkingDirectory $leadDir `
       -Environment $authEnv -Timeout $timeout -LogPath $log -OnStarted { param($ProcessId) $started.Id = $ProcessId }.GetNewClosure() `
       -OnExited { if ($started.Id -gt 1) { Stop-ApProcessGroup -Id $started.Id; $started.Reaped = $true } }
     $code = [int]$result.ExitCode
@@ -80,6 +110,7 @@ function Invoke-ApRun {
     $timedOut = $false
   } finally {
     if ($started.Id -gt 1 -and -not $started.Reaped) { Stop-ApProcessGroup -Id $started.Id }   # backstop: timeout, or an exception before OnExited
+    Remove-Item -LiteralPath $leadDir -Recurse -Force -ErrorAction SilentlyContinue
   }
 
   $atText = $Now.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ', [cultureinfo]::InvariantCulture)

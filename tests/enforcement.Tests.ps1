@@ -279,6 +279,49 @@ Describe 'the agent-shell sandbox' {
       $dw | Should -Contain $p
     }
   }
+  It 'C1: denies writes to the main clone''s .git entry, commondir, HEAD, objects/info and shallow, and keeps objects/** writable' {
+    $w = Real $Ws
+    $fs = (Get-ApAgentShellSandboxSettings -Config (SbCfg)).filesystem
+    foreach ($p in "$w/*/.git", "$w/*/.git/commondir", "$w/*/.git/HEAD", "$w/*/.git/objects/info/**", "$w/*/.git/shallow") {
+      $fs.denyWrite | Should -Contain $p
+    }
+    $fs.allowWrite | Should -Contain "$w/*/.git/objects/**"
+  }
+  It 'C1: the Edit tool rules mirror every new deny path' {
+    $w = Real $Ws
+    $rules = Get-ApDenyRules -Config (SbCfg)
+    foreach ($p in "$w/*/.git", "$w/*/.git/commondir", "$w/*/.git/HEAD", "$w/*/.git/objects/info/**", "$w/*/.git/shallow", "$w/*__*/[!.]*", "$w/*__*/[!.]*/**") {
+      $rules | Should -Contain "Edit(/$p)"
+    }
+  }
+  It 'C1: denies writes to every top-level entry of a clone except .wt and .git (model of the glob matcher, spike M7)' {
+    $w = Real $Ws
+    $dw = (Get-ApAgentShellSandboxSettings -Config (SbCfg)).filesystem.denyWrite
+    # A glob as a regex: `**` any text, `*` and `?` within one segment, [!x] a negated class.   # spike: M7
+    $rx = {
+      param([string]$g)
+      $o = ''
+      for ($i = 0; $i -lt $g.Length; $i++) {
+        $c = $g[$i]
+        if ($c -eq '*' -and $i + 1 -lt $g.Length -and $g[$i + 1] -eq '*') { $o += '.*'; $i++ }
+        elseif ($c -eq '*') { $o += '[^/]*' }
+        elseif ($c -eq '?') { $o += '[^/]' }
+        elseif ($c -eq '[') { $j = $g.IndexOf(']', $i); $o += '[' + ($g.Substring($i + 1, $j - $i - 1) -replace '^!', '^') + ']'; $i = $j }
+        else { $o += [regex]::Escape([string]$c) }
+      }
+      "^$o$"
+    }
+    $denied = { param([string]$Path) @($dw | Where-Object { $Path -cmatch (& $rx $_) }).Count -gt 0 }
+    foreach ($p in 'README.md', 'src', 'src/a.c', '.github/workflows/ci.yml', '.gitignore', '.gitmodules', '.gitattributes', '.autopilot/Dockerfile',
+      '.devcontainer/devcontainer.json', '.claude/settings.json', '.g', '.gi', '.w', '.wtx', '.wx/y', '.git2', 'new-file') {
+      & $denied "$w/o__a/$p" | Should -BeTrue -Because "$p is in the main checkout"
+    }
+    foreach ($p in '.wt/agent-issue-1-s1/src/a.c', '.wt/x/README.md', '.git/objects/ab/cdef', '.git/refs/heads/agent/x', '.git/worktrees/x/HEAD',
+      '.git/worktrees/x/index', '.git/logs/HEAD') {
+      & $denied "$w/o__a/$p" | Should -BeFalse -Because "$p must stay writable"
+    }
+    & $denied "$w/.autopilot-bodies/b.md" | Should -BeFalse -Because 'the bodies folder must stay writable'
+  }
   It 'plans nothing when the block is already in place' {
     $block = Get-ApAgentShellSandboxSettings -Config (SbCfg)
     $json = ConvertTo-Json -Depth 10 -InputObject @{ theme = 'dark'; sandbox = $block }

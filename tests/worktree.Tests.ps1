@@ -177,9 +177,9 @@ Describe 'Remove-ApWorktrees' {
     }
     $removed = @(Remove-ApWorktrees -Snapshot $snap -Now $script:now -Workspace $script:ws)
     $removed | Should -Be @("$script:clone/.wt/agent-issue-1-s1")
-    Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 1 -Exactly -ParameterFilter { $Name -eq 'git' -and ($Arguments -join ' ') -like '-C * worktree remove --force *agent-issue-1-s1' }
+    Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 1 -Exactly -ParameterFilter { $Name -eq 'git' -and ($Arguments -join ' ') -like '--git-dir=*/o__r/.git worktree remove --force *agent-issue-1-s1' }
     Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 0 -ParameterFilter { $Arguments -contains 'remove' -and $Arguments[-1] -like '*agent-issue-2-s1' }
-    Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 1 -Exactly -ParameterFilter { $Name -eq 'git' -and ($Arguments -join ' ') -like '-C * worktree prune' }
+    Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 1 -Exactly -ParameterFilter { $Name -eq 'git' -and ($Arguments -join ' ') -like '--git-dir=*/o__r/.git worktree prune' }
   }
   It 'removes the worktree of a branch whose PR merged recently, and a pr-<n> folder whose PR number merged' {
     $snap = Snap @{ MergedSince = @(@{ Number = 5; HeadRef = 'feature/x'; MergedAt = '2026-12-10T00:00:00Z' }, @{ Number = 30; HeadRef = 'patch-1'; MergedAt = '2026-12-10T00:00:00Z' }) }
@@ -264,5 +264,64 @@ Describe 'Remove-ApWorktrees' {
     Remove-Item $script:clone -Recurse -Force
     @(Remove-ApWorktrees -Snapshot (Snap) -Now $script:now -Workspace $script:ws).Count | Should -Be 0
     Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 0
+  }
+}
+
+Describe 'C1: host git on the main clone (real git)' {
+  BeforeEach {
+    $script:ws = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+    $script:clone = Join-Path $script:ws 'o__r'
+    New-Item -ItemType Directory -Path $script:clone -Force | Out-Null
+    & git -C $script:clone init -q -b main 2>&1 | Out-Null
+  }
+  It 'gives --git-dir=<clone>/.git for a clone whose .git is a real folder' {
+    Get-ApCloneGit $script:clone | Should -Be @("--git-dir=$(Join-Path $script:clone '.git')")
+  }
+  It 'refuses a clone whose .git/commondir points elsewhere' {
+    Set-Content (Join-Path $script:clone '.git/commondir') '../.wt/x/evil'
+    { Get-ApCloneGit $script:clone } | Should -Throw -ErrorId 'ApWorktreeError'
+  }
+  It 'refuses a clone whose .git is a file (gitdir:)' {
+    $real = Join-Path $script:ws 'elsewhere.git'
+    Move-Item (Join-Path $script:clone '.git') $real
+    Set-Content (Join-Path $script:clone '.git') "gitdir: $real"
+    { Get-ApCloneGit $script:clone } | Should -Throw -ErrorId 'ApWorktreeError'
+  }
+  It 'refuses a clone whose .git is a symbolic link' -Skip:($IsWindows) {
+    $real = Join-Path $script:ws 'elsewhere.git'
+    Move-Item (Join-Path $script:clone '.git') $real
+    New-Item -ItemType SymbolicLink -Path (Join-Path $script:clone '.git') -Target $real | Out-Null
+    { Get-ApCloneGit $script:clone } | Should -Throw -ErrorId 'ApWorktreeError'
+  }
+  It 'refuses a clone folder that is itself a symbolic link, or is missing' -Skip:($IsWindows) {
+    $link = Join-Path $script:ws 'o__s'
+    New-Item -ItemType SymbolicLink -Path $link -Target $script:clone | Out-Null
+    { Get-ApCloneGit $link } | Should -Throw -ErrorId 'ApWorktreeError'
+    { Get-ApCloneGit (Join-Path $script:ws 'nope') } | Should -Throw -ErrorId 'ApWorktreeError'
+  }
+  It 'sweep runs worktree list, remove and prune with --git-dir and the hardened clean environment, never -C' {
+    $wt = Join-Path $script:clone '.wt/feature-x'
+    $list = "worktree $script:clone`nHEAD aaa`nbranch refs/heads/main`n`nworktree $wt`nHEAD bbb`nbranch refs/heads/feature/x`n"
+    New-Item -ItemType Directory -Path $wt -Force | Out-Null
+    Mock Get-ApDockerContext { @{ Name = 'colima'; Socket = '/s'; Env = @{ DOCKER_HOST = 'unix:///s' } } } -ModuleName Autopilot
+    Mock Invoke-ApExternal { [pscustomobject]@{ ExitCode = 0; StdOut = ''; StdErr = '' } } -ModuleName Autopilot
+    Mock Invoke-ApExternal { [pscustomobject]@{ ExitCode = 0; StdOut = $list; StdErr = '' } }.GetNewClosure() -ModuleName Autopilot -ParameterFilter { $Name -eq 'git' -and $Arguments -contains 'list' }
+    $snap = @{ Repo = 'o/r'; PullRequests = @(); StoryPrs = @(); MergedSince = @(@{ Number = 5; HeadRef = 'feature/x' }) }
+    @(Remove-ApWorktrees -Snapshot $snap -Now ([DateTimeOffset]::UtcNow) -Workspace $script:ws) | Should -Be @($wt)
+    $gd = "--git-dir=$(Join-Path $script:clone '.git')"
+    foreach ($verb in 'list', 'remove', 'prune') {
+      Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 1 -Exactly -ParameterFilter {
+        $Name -eq 'git' -and $Arguments[0] -ceq $gd -and $Arguments[1] -ceq 'worktree' -and $Arguments[2] -ceq $verb -and $CleanEnvironment -and
+          $Environment['GIT_CONFIG_NOSYSTEM'] -eq '1' -and [int]$Environment['GIT_CONFIG_COUNT'] -gt 0
+      }
+    }
+    Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 0 -ParameterFilter { $Name -eq 'git' -and $Arguments -contains '-C' }
+  }
+  It 'sweep runs no git at all in a clone whose .git/commondir was planted, and reports it' {
+    Set-Content (Join-Path $script:clone '.git/commondir') '../.wt/x/evil'
+    Mock Invoke-ApExternal { [pscustomobject]@{ ExitCode = 0; StdOut = ''; StdErr = '' } } -ModuleName Autopilot
+    $snap = @{ Repo = 'o/r'; PullRequests = @(); StoryPrs = @(); MergedSince = @() }
+    { Remove-ApWorktrees -Snapshot $snap -Now ([DateTimeOffset]::UtcNow) -Workspace $script:ws } | Should -Throw -ErrorId 'ApWorktreeError'
+    Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 0 -ParameterFilter { $Name -eq 'git' }
   }
 }

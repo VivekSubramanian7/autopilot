@@ -181,18 +181,23 @@ function Invoke-ApExternalStreaming {
 # Settings every host git gets, as GIT_CONFIG_COUNT/KEY/VALUE environment entries (git 2.31+), so argument lists stay as they
 # are and the settings beat any repo or user config. gh gets them too: it starts git itself (`git remote -v`, `git config`,
 # sometimes `git status`). No hooks, no fsmonitor, no submodules, only https and ssh, ssh as itself.   # spike: M7
-$script:ApHostGitConfig = [ordered]@{
-  'protocol.allow' = 'never'; 'protocol.https.allow' = 'always'; 'protocol.ssh.allow' = 'always'; 'core.sshCommand' = 'ssh'
-  'core.fsmonitor' = 'false'; 'core.hooksPath' = '/dev/null'; 'submodule.recurse' = 'false'
-}
+# C1: the credential helper list is reset (an empty value) and holds only gh's, as `autopilot push` sets it, so no helper from
+# a config file runs; core.askPass is empty, so no askpass program runs. Pairs in order: a key may repeat.
+# include.path cannot be pinned (git follows includes while it reads each file); the pins win over anything included, the repo
+# config is denyWrite for the sandbox and GIT_CONFIG_NOSYSTEM drops the system file.   # spike: M7
+$script:ApHostGitConfig = @(
+  , @('protocol.allow', 'never'); , @('protocol.https.allow', 'always'); , @('protocol.ssh.allow', 'always'); , @('core.sshCommand', 'ssh')
+  , @('core.fsmonitor', 'false'); , @('core.hooksPath', '/dev/null'); , @('submodule.recurse', 'false')
+  , @('credential.helper', ''); , @('credential.helper', '!gh auth git-credential'); , @('core.askPass', '')
+)
 
 function Get-ApGitHardEnv {
   [CmdletBinding()]
   [OutputType([hashtable])]
   param()
-  $e = @{}
+  $e = @{ GIT_CONFIG_NOSYSTEM = '1' }
   $i = 0
-  foreach ($k in $script:ApHostGitConfig.Keys) { $e["GIT_CONFIG_KEY_$i"] = $k; $e["GIT_CONFIG_VALUE_$i"] = $script:ApHostGitConfig[$k]; $i++ }
+  foreach ($pair in $script:ApHostGitConfig) { $e["GIT_CONFIG_KEY_$i"] = $pair[0]; $e["GIT_CONFIG_VALUE_$i"] = $pair[1]; $i++ }
   $e['GIT_CONFIG_COUNT'] = "$i"
   $e
 }

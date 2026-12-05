@@ -59,3 +59,34 @@ Describe 'Invoke-ApExternal -CleanEnvironment (Task 12 ruling 3)' {
     } finally { Remove-Item Env:GIT_DIR, Env:GH_HOST }
   }
 }
+
+Describe 'C1: the host git hardening pins' {
+  It 'Get-ApGitHardEnv sets GIT_CONFIG_NOSYSTEM and pins credential.helper (reset, then gh only) and an empty core.askPass' {
+    $e = Get-ApGitHardEnv
+    $e['GIT_CONFIG_NOSYSTEM'] | Should -Be '1'
+    $pairs = @(for ($i = 0; $i -lt [int]$e['GIT_CONFIG_COUNT']; $i++) { ,@($e["GIT_CONFIG_KEY_$i"], $e["GIT_CONFIG_VALUE_$i"]) })
+    $helpers = @($pairs | Where-Object { $_[0] -ceq 'credential.helper' } | ForEach-Object { $_[1] })
+    $helpers | Should -Be @('', '!gh auth git-credential')
+    @($pairs | Where-Object { $_[0] -ceq 'core.askPass' } | ForEach-Object { $_[1] }) | Should -Be @('')
+    (Get-ApHardHostEnv)['GIT_CONFIG_NOSYSTEM'] | Should -Be '1'
+  }
+  It 'beats a hostile user config: only gh''s credential helper runs and no askpass remains (real git, a fake gh)' -Skip:($IsWindows) {
+    $root = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+    $home_ = Join-Path $root 'home'
+    $bin = Join-Path $root 'bin'
+    New-Item -ItemType Directory -Path $home_, $bin | Out-Null
+    Set-Content (Join-Path $home_ '.gitconfig') ("[credential]`n`thelper = !touch $root/pwned-helper`n[credential `"https://github.com`"]`n`thelper = !touch $root/pwned-url`n" +
+      "[core]`n`taskPass = $root/pwned-askpass`n")
+    Set-Content (Join-Path $bin 'gh') "#!/bin/sh`necho username=u`necho password=from-fake-gh`n"
+    & chmod +x (Join-Path $bin 'gh')
+    $e = Get-ApHardHostEnv
+    $e['HOME'] = $home_
+    $e['PATH'] = "${bin}:/usr/bin:/bin"
+    $e['GIT_TERMINAL_PROMPT'] = '0'
+    $r = Invoke-ApExternal -Name 'git' -Arguments @('credential', 'fill') -InputText "protocol=https`nhost=github.com`n`n" -Environment $e -CleanEnvironment
+    [string]$r.StdOut | Should -Match 'password=from-fake-gh'
+    Test-Path (Join-Path $root 'pwned-helper') | Should -BeFalse
+    Test-Path (Join-Path $root 'pwned-url') | Should -BeFalse
+    ([string](Invoke-ApExternal -Name 'git' -Arguments @('config', 'core.askPass') -Environment $e -CleanEnvironment).StdOut).Trim() | Should -Be ''
+  }
+}

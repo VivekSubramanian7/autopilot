@@ -144,6 +144,29 @@ function Get-WtAdminDir([string]$Clone, [string]$Path) {
   if ($found.Count -eq 1) { $found[0] } else { $null }   # none or several: not verifiable
 }
 
+# C1: the git prefix for a host command on the main clone: --git-dir=<clone>/.git, never `-C <clone>`, so git never searches
+# upwards or follows a `gitdir:` file. The clone folder and its .git must be real folders (not links, not a file), and .git
+# must hold no commondir file: a planted one would point git at a config (credential helper, hooks) the sandbox wrote.
+# The sandbox is also denied writing these (enforcement.ps1); this check is the host-side half. Throws ApWorktreeError.
+function Get-ApCloneGit([string]$Clone) {
+  $c = Get-Item -LiteralPath $Clone -Force -ErrorAction SilentlyContinue
+  if (-not $c -or -not $c.PSIsContainer -or $c.LinkTarget) { throw (New-ApError -Id 'ApWorktreeError' -Message "The clone $Clone is missing or is not a plain folder.") }
+  $dotGit = Join-Path $Clone '.git'
+  $g = Get-Item -LiteralPath $dotGit -Force -ErrorAction SilentlyContinue
+  if (-not $g -or -not $g.PSIsContainer -or $g.LinkTarget) {
+    throw (New-ApError -Id 'ApWorktreeError' -Message "Refusing to run git in ${Clone}: its .git is not a plain folder (a file or a link redirects git).")
+  }
+  if (Test-Path -LiteralPath (Join-Path $dotGit 'commondir')) {
+    throw (New-ApError -Id 'ApWorktreeError' -Message "Refusing to run git in ${Clone}: .git/commondir exists, so git would read another folder's config.")
+  }
+  , [string[]]@("--git-dir=$dotGit")   # one array object, so `(Get-ApCloneGit $c) + @(...)` concatenates arrays
+}
+
+# Hardened host git on the main clone (Get-ApCloneGit, clean environment with Get-ApHardHostEnv). Returns the result.
+function Invoke-WtCloneGit([string]$Clone, [string[]]$GitArgs) {
+  Invoke-ApExternal -Name 'git' -Arguments ([string[]]((Get-ApCloneGit $Clone) + $GitArgs)) -Environment (Get-ApHardHostEnv) -CleanEnvironment
+}
+
 # The git prefix for a host command inside a worktree: explicit admin dir and work tree, never `-C <path>`, no fsmonitor, no hooks.
 function Get-WtHardGit([string]$Admin, [string]$Path) {
   @("--git-dir=$Admin", "--work-tree=$Path", '-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null',
@@ -169,7 +192,7 @@ function Get-WtLastTouch([string]$Path) {
 
 # Worktrees of the clone that live under .wt/: @{ Path; Folder; Branch } (Branch is $null when detached).
 function Get-WtWorktrees([string]$Clone) {
-  $r = Invoke-ApExternal -Name 'git' -Arguments @('-C', $Clone, 'worktree', 'list', '--porcelain')
+  $r = Invoke-WtCloneGit $Clone @('worktree', 'list', '--porcelain')
   if ($r.ExitCode -ne 0) { throw (New-ApError -Id 'ApExternalError' -Message (Protect-ApText "git worktree list exited $($r.ExitCode): $($r.StdErr.Trim())")) }
   foreach ($block in ([string]$r.StdOut -split '(?:\r?\n){2,}')) {
     if ($block -cnotmatch '(?m)^worktree (.+?)\r?$') { continue }
@@ -195,6 +218,7 @@ function Remove-ApWorktrees {
   $repo = [string]$Snapshot['Repo']
   $clone = Join-Path $Workspace ($repo -replace '/', '__')
   if (-not (Test-Path -LiteralPath $clone -PathType Container)) { return @() }
+  [void](Get-ApCloneGit $clone)   # C1: refuse a tampered clone before any git runs
 
   $open = @(@($Snapshot['PullRequests']) | Where-Object { $_ })
   $done = @(@(@($Snapshot['StoryPrs']) | Where-Object { $_ -and $_['State'] -in 'merged', 'closed' }) + @(@($Snapshot['MergedSince']) | Where-Object { $_ }))
@@ -218,7 +242,7 @@ function Remove-ApWorktrees {
             Write-Error "autopilot sweep: kept idle worktree $($wt.Path): it cannot be verified as the clone's own worktree." -ErrorAction Continue
             $remove = $false
           } else {
-            $st = Invoke-ApExternal -Name 'git' -Arguments ((Get-WtHardGit $admin $wt.Path) + @('status', '--porcelain', '--ignore-submodules=all'))
+            $st = Invoke-ApExternal -Name 'git' -Arguments ((Get-WtHardGit $admin $wt.Path) + @('status', '--porcelain', '--ignore-submodules=all')) -Environment (Get-ApHardHostEnv) -CleanEnvironment
             if ($st.ExitCode -ne 0) { throw (New-ApError -Id 'ApExternalError' -Message "git status exited $($st.ExitCode): $($st.StdErr.Trim())") }
             if (([string]$st.StdOut).Trim()) {
               Write-Error "autopilot sweep: kept idle worktree $($wt.Path): it has uncommitted changes." -ErrorAction Continue
@@ -237,12 +261,12 @@ function Remove-ApWorktrees {
         $rm = Invoke-ApExternal -Name 'docker' -Arguments (@('rm', '-f') + $ids) -Environment $env_
         if ($rm.ExitCode -ne 0) { throw (New-ApError -Id 'ApExternalError' -Message "docker rm exited $($rm.ExitCode): $($rm.StdErr.Trim())") }
       }
-      $r = Invoke-ApExternal -Name 'git' -Arguments @('-C', $clone, 'worktree', 'remove', '--force', $wt.Path)
+      $r = Invoke-WtCloneGit $clone @('worktree', 'remove', '--force', $wt.Path)
       if ($r.ExitCode -ne 0) { throw (New-ApError -Id 'ApExternalError' -Message "git worktree remove exited $($r.ExitCode): $($r.StdErr.Trim())") }
       $removed.Add($wt.Path)
     } catch { $failures.Add((Protect-ApText "$($wt.Folder): $($_.Exception.Message)")) }
   }
-  $prune = Invoke-ApExternal -Name 'git' -Arguments @('-C', $clone, 'worktree', 'prune')
+  $prune = Invoke-WtCloneGit $clone @('worktree', 'prune')
   if ($prune.ExitCode -ne 0) { $failures.Add((Protect-ApText "git worktree prune exited $($prune.ExitCode): $($prune.StdErr.Trim())")) }
   if ($failures.Count) { throw (New-ApError -Id 'ApWorktreeError' -Message "Worktree clean-up of ${repo}: $($failures -join '; ')") }
   [string[]]$removed

@@ -179,6 +179,17 @@ function Resolve-EnfSandboxPath([string]$Path) {
   (@($real) + @($missing) + $tail) -join '/'
 }
 
+# C1: every top-level entry of a clone (W/<owner>__<repo>/...) except .wt and .git, each as the entry and as everything under
+# it. The rule format has no "except", so the names are spelled out with negated classes: no dot; a dot and not g or w; .g, .gi
+# and .git followed by more; .w and .wt followed by more. The clone segment is `*__*` (every clone folder is <owner>__<repo>),
+# so the bodies folder W/.autopilot-bodies stays writable.   # spike: M7 ([!x] classes; whether a glob entry covers the subtree)
+function Get-EnfCloneRootDeny([string]$W) {
+  foreach ($n in '[!.]*', '.[!gw]*', '.g', '.g[!i]*', '.gi', '.gi[!t]*', '.git?*', '.w', '.w[!t]*', '.wt?*') {
+    "$W/*__*/$n"
+    "$W/*__*/$n/**"
+  }
+}
+
 # The real-path filesystem lists, shared by the sandbox block and the Edit/Read tool rules. Let W be the real workspace.
 # Clone layout: W/<owner>__<repo> with worktrees in its .wt/<folder> (lib/worktree.ps1), so W/*/.wt/** is every worktree
 # (pre-flight F34, narrowed from W/**/.wt/** by controller ruling).
@@ -191,8 +202,11 @@ function Get-EnfSandboxPaths([System.Collections.IDictionary]$Config) {
   $data = Resolve-EnfSandboxPath $paths.Home
   $allowWrite = @("$w/*/.wt/**", "$bodies/**", (Resolve-EnfSandboxPath $plat.TempDir)) +
     @('objects/**', 'refs/**', 'logs/**', 'worktrees/**', 'packed-refs*' | ForEach-Object { "$w/*/.git/$_" })
-  $denyWrite = @('config', 'hooks/**', 'info/**', 'modules/**', 'worktrees/*/config.worktree', 'worktrees/*/gitdir', 'worktrees/*/commondir' |
-      ForEach-Object { "$w/*/.git/$_" }) + @("$w/**/.wt/*/.git") +
+  # C1: the main clone's git data and checkout. The .git entry itself (a `gitdir:` file in its place would redirect host git),
+  # commondir, HEAD, objects/info (alternates) and shallow. objects/** stays writable: worktree commits write the common objects.
+  $denyWrite = @('config', 'hooks/**', 'info/**', 'modules/**', 'worktrees/*/config.worktree', 'worktrees/*/gitdir', 'worktrees/*/commondir',
+      'commondir', 'HEAD', 'objects/info/**', 'shallow' | ForEach-Object { "$w/*/.git/$_" }) + @("$w/*/.git", "$w/**/.wt/*/.git") +
+    @(Get-EnfCloneRootDeny $w) +
     @(@($plat.SandboxDenyWritePaths) + @($defaults.ExtraSandboxDenyPaths) | ForEach-Object { Resolve-EnfSandboxPath $_ }) +
     @("$data/**")   # config, state, prompts, briefs: only autopilot writes there (audits through `autopilot state audited`)
   $denyRead = @(@($plat.SecretReadDenyPaths) + @($defaults.ExtraSandboxDenyPaths) | ForEach-Object { Resolve-EnfSandboxPath $_ })
