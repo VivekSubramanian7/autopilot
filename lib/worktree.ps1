@@ -181,6 +181,15 @@ function Remove-ApWorktrees {
       if (-not $remove -and (Test-Path -LiteralPath $wt.Path -PathType Container)) {
         $age = $Now.UtcDateTime - (Get-WtLastTouch $wt.Path)
         $remove = $age -gt [timespan]::FromDays(7) -or (-not $wt.Branch -and $age -gt [timespan]::FromDays(1))
+        if ($remove) {
+          # Idle is not finished: a dirty worktree may be the evidence an agent:failed note points to. Keep it.
+          $st = Invoke-ApExternal -Name 'git' -Arguments @('-C', $wt.Path, '-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', 'status', '--porcelain')
+          if ($st.ExitCode -ne 0) { throw (New-ApError -Id 'ApExternalError' -Message "git status exited $($st.ExitCode): $($st.StdErr.Trim())") }
+          if (([string]$st.StdOut).Trim()) {
+            Write-Error "autopilot sweep: kept idle worktree $($wt.Path): it has uncommitted changes." -ErrorAction Continue
+            $remove = $false
+          }
+        }
       }
       if (-not $remove) { continue }
 

@@ -195,6 +195,21 @@ Describe 'Remove-ApWorktrees' {
     $removed = @(Remove-ApWorktrees -Snapshot (Snap) -Now $script:now -Workspace $script:ws)
     @($removed | ForEach-Object { Split-Path $_ -Leaf } | Sort-Object) | Should -Be @('_detached-r1-1', 'feature-x')
   }
+  It 'keeps an idle worktree with uncommitted changes and reports it on stderr, but still removes a clean idle one' {
+    (Get-Item "$script:clone/.wt/feature-x").LastWriteTimeUtc = $script:now.UtcDateTime.AddDays(-8)
+    (Get-Item "$script:clone/.wt/agent-issue-2-s1").LastWriteTimeUtc = $script:now.UtcDateTime.AddDays(-8)
+    Mock Invoke-ApExternal { [pscustomobject]@{ ExitCode = 0; StdOut = " M a.txt`n"; StdErr = '' } } -ModuleName Autopilot -ParameterFilter { $Arguments -contains 'status' -and $Arguments[1] -like '*feature-x' }
+    $all = @(Remove-ApWorktrees -Snapshot (Snap) -Now $script:now -Workspace $script:ws 2>&1)
+    @($all | Where-Object { $_ -is [string] } | ForEach-Object { Split-Path $_ -Leaf }) | Should -Be @('agent-issue-2-s1')
+    @($all | Where-Object { $_ -is [System.Management.Automation.ErrorRecord] } | ForEach-Object { [string]$_ }) -join ' ' | Should -Match 'kept idle worktree .*feature-x'
+    Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 1 -Exactly -ParameterFilter { ($Arguments -join ' ') -like '-C *feature-x -c core.fsmonitor=false -c core.hooksPath=/dev/null status --porcelain' }
+    Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 0 -ParameterFilter { $Arguments -contains 'remove' -and $Arguments[-1] -like '*feature-x' }
+  }
+  It 'still force-removes a dirty worktree whose PR is merged' {
+    Mock Invoke-ApExternal { [pscustomobject]@{ ExitCode = 0; StdOut = " M a.txt`n"; StdErr = '' } } -ModuleName Autopilot -ParameterFilter { $Arguments -contains 'status' }
+    $snap = Snap @{ MergedSince = @(@{ Number = 5; HeadRef = 'feature/x' }) }
+    @(Remove-ApWorktrees -Snapshot $snap -Now $script:now -Workspace $script:ws).Count | Should -Be 1
+  }
   It 'keeps everything that is recent, open and not merged' {
     @(Remove-ApWorktrees -Snapshot (Snap) -Now $script:now -Workspace $script:ws).Count | Should -Be 0
     Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 0 -ParameterFilter { $Arguments -contains 'remove' }
