@@ -67,7 +67,7 @@ function Invoke-ApWorktreePrepareCommand {
         return 5
       }
       $hard = Get-WtHardGit $admin $path
-      $status = Invoke-WtGit ($hard + @('status', '--porcelain'))
+      $status = Invoke-WtGit ($hard + @('status', '--porcelain', '--ignore-submodules=all'))
       if (([string]$status.StdOut).Trim()) {
         Write-Error "autopilot worktree: $path has uncommitted changes; leaving it alone." -ErrorAction Continue
         return 5

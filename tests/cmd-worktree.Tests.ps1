@@ -94,7 +94,7 @@ Describe 'Invoke-ApWorktreePrepareCommand (mocked git)' {
     Mock Invoke-ApExternal { [pscustomobject]@{ ExitCode = 0; StdOut = ''; StdErr = '' } } -ModuleName Autopilot -ParameterFilter { $Arguments -contains 'rev-parse' }
     Write-Queue (Q @{})
     (Prepare).Code | Should -Be 0
-    Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 1 -Exactly -ParameterFilter { ($Arguments -join ' ') -like '--git-dir=*/.git/worktrees/agent-issue-12-s1 --work-tree=*/.wt/agent-issue-12-s1 -c core.fsmonitor=false -c core.hooksPath=/dev/null reset --hard origin/agent/issue-12-s1' }
+    Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 1 -Exactly -ParameterFilter { ($Arguments -join ' ') -like '--git-dir=*/.git/worktrees/agent-issue-12-s1 --work-tree=*/.wt/agent-issue-12-s1 -c core.fsmonitor=false -c core.hooksPath=/dev/null -c submodule.recurse=false -c diff.ignoreSubmodules=all reset --hard origin/agent/issue-12-s1' }
     Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 0 -ParameterFilter { $Arguments -contains 'add' }
   }
   It 'fails with exit 5 and never resets a dirty existing worktree' {
@@ -121,7 +121,7 @@ Describe 'Invoke-ApWorktreePrepareCommand (mocked git)' {
     Write-Queue (Q @{ kind = 'pr'; number = 8; storyId = $null; branch = 'main'; crossRepository = $true })
     (Prepare).Code | Should -Be 0
     Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 1 -Exactly -ParameterFilter { ($Arguments -join ' ') -like '-C */o__r fetch origin pull/8/head' }
-    Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 1 -Exactly -ParameterFilter { ($Arguments -join ' ') -like '--git-dir=*/.git/worktrees/pr-8 --work-tree=*/.wt/pr-8 -c core.fsmonitor=false -c core.hooksPath=/dev/null reset --hard deadbeef' }
+    Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 1 -Exactly -ParameterFilter { ($Arguments -join ' ') -like '--git-dir=*/.git/worktrees/pr-8 --work-tree=*/.wt/pr-8 -c core.fsmonitor=false -c core.hooksPath=/dev/null -c submodule.recurse=false -c diff.ignoreSubmodules=all reset --hard deadbeef' }
   }
   It 'refuses to reuse a worktree that no admin dir of the clone points to, or whose admin dir points elsewhere (exit 5, no git run inside it)' {
     $wt = Join-Path $script:ws 'o__r/.wt/agent-issue-12-s1'
@@ -149,8 +149,29 @@ Describe 'Invoke-ApWorktreePrepareCommand (mocked git)' {
     New-ExistingWt $script:ws 'agent-issue-12-s1'
     Write-Queue (Q @{})
     (Prepare).Code | Should -Be 0
-    Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 1 -Exactly -ParameterFilter { ($Arguments -join ' ') -like '--git-dir=*/.git/worktrees/agent-issue-12-s1 --work-tree=*/.wt/agent-issue-12-s1 -c core.fsmonitor=false -c core.hooksPath=/dev/null status --porcelain' }
+    Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 1 -Exactly -ParameterFilter { ($Arguments -join ' ') -like '--git-dir=*/.git/worktrees/agent-issue-12-s1 --work-tree=*/.wt/agent-issue-12-s1 -c core.fsmonitor=false -c core.hooksPath=/dev/null -c submodule.recurse=false -c diff.ignoreSubmodules=all status --porcelain --ignore-submodules=all' }
     Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 0 -ParameterFilter { $Arguments[0] -eq '-C' -and $Arguments[1] -like '*/.wt/*' }
+  }
+  It 'puts the submodule and hardening flags on every git call inside a worktree, and --ignore-submodules=all on status' {
+    New-ExistingWt $script:ws 'agent-issue-12-s1'
+    Mock Invoke-ApExternal { [pscustomobject]@{ ExitCode = 0; StdOut = ''; StdErr = '' } } -ModuleName Autopilot -ParameterFilter { $Arguments -contains 'rev-parse' }
+    Write-Queue (Q @{})
+    (Prepare).Code | Should -Be 0
+    $flags = '-c core.fsmonitor=false -c core.hooksPath=/dev/null -c submodule.recurse=false -c diff.ignoreSubmodules=all'
+    Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 3 -Exactly -ParameterFilter { $Arguments[0] -like '--git-dir=*' -and $Arguments[1] -like '--work-tree=*' -and ($Arguments -join ' ') -like "* $flags *" }
+    Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 1 -Exactly -ParameterFilter { $Arguments -contains 'status' -and $Arguments -contains '--ignore-submodules=all' }
+    Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 0 -ParameterFilter { $Arguments[0] -eq '-C' -and $Arguments[1] -like '*/.wt/*' }
+  }
+  It 'accepts a relative back-pointer (worktree.useRelativePaths) and refuses a worktree matched by two admin dirs' {
+    New-ExistingWt $script:ws 'agent-issue-12-s1'
+    $gd = Join-Path $script:ws 'o__r/.git/worktrees/agent-issue-12-s1'
+    Set-Content (Join-Path $gd 'gitdir') '../../../.wt/agent-issue-12-s1/.git'
+    Write-Queue (Q @{})
+    (Prepare).Code | Should -Be 0
+    Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 1 -Exactly -ParameterFilter { $Arguments -contains 'status' }
+    New-WtAdmin $script:ws 'agent-issue-12-s1-1' '../../../.wt/agent-issue-12-s1/.git'
+    (Prepare).Code | Should -Be 5
+    Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 1 -Exactly -ParameterFilter { $Arguments -contains 'status' }
   }
   Context 'a reused story branch that also exists on origin' {
     BeforeEach {

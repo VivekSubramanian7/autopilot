@@ -206,7 +206,7 @@ Describe 'Remove-ApWorktrees' {
     $all = @(Remove-ApWorktrees -Snapshot (Snap) -Now $script:now -Workspace $script:ws 2>&1)
     @($all | Where-Object { $_ -is [string] } | ForEach-Object { Split-Path $_ -Leaf }) | Should -Be @('agent-issue-2-s1')
     @($all | Where-Object { $_ -is [System.Management.Automation.ErrorRecord] } | ForEach-Object { [string]$_ }) -join ' ' | Should -Match 'kept idle worktree .*feature-x'
-    Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 1 -Exactly -ParameterFilter { ($Arguments -join ' ') -like '--git-dir=*/.git/worktrees/feature-x --work-tree=*feature-x -c core.fsmonitor=false -c core.hooksPath=/dev/null status --porcelain' }
+    Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 1 -Exactly -ParameterFilter { ($Arguments -join ' ') -like '--git-dir=*/.git/worktrees/feature-x --work-tree=*feature-x -c core.fsmonitor=false -c core.hooksPath=/dev/null -c submodule.recurse=false -c diff.ignoreSubmodules=all status --porcelain --ignore-submodules=all' }
     Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 0 -ParameterFilter { $Arguments -contains 'remove' -and $Arguments[-1] -like '*feature-x' }
   }
   It 'keeps an idle worktree it cannot verify, reports it on stderr, and runs no git status in it' {
@@ -217,6 +217,16 @@ Describe 'Remove-ApWorktrees' {
     @($all | Where-Object { $_ -is [System.Management.Automation.ErrorRecord] } | ForEach-Object { [string]$_ }) -join ' ' | Should -Match 'kept idle worktree .*feature-x.*cannot be verified'
     Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 0 -ParameterFilter { $Arguments -contains 'status' }
     Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 0 -ParameterFilter { $Arguments -contains 'remove' }
+  }
+  It 'verifies an idle worktree through a relative back-pointer, and keeps one that two admin dirs claim' {
+    foreach ($f in 'feature-x', 'agent-issue-2-s1') { (Get-Item "$script:clone/.wt/$f").LastWriteTimeUtc = $script:now.UtcDateTime.AddDays(-8) }
+    Set-Content "$script:clone/.git/worktrees/feature-x/gitdir" '../../../.wt/feature-x/.git'
+    New-Item -ItemType Directory -Path "$script:clone/.git/worktrees/agent-issue-2-s1-1" | Out-Null
+    Set-Content "$script:clone/.git/worktrees/agent-issue-2-s1-1/gitdir" '../../../.wt/agent-issue-2-s1/.git'
+    $all = @(Remove-ApWorktrees -Snapshot (Snap) -Now $script:now -Workspace $script:ws 2>&1)
+    @($all | Where-Object { $_ -is [string] } | ForEach-Object { Split-Path $_ -Leaf }) | Should -Be @('feature-x')
+    @($all | Where-Object { $_ -is [System.Management.Automation.ErrorRecord] } | ForEach-Object { [string]$_ }) -join ' ' | Should -Match 'agent-issue-2-s1.*cannot be verified'
+    Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 1 -Exactly -ParameterFilter { $Arguments -contains 'status' -and $Arguments -contains '--ignore-submodules=all' -and $Arguments -contains 'submodule.recurse=false' }
   }
   It 'still force-removes a dirty worktree whose PR is merged' {
     Mock Invoke-ApExternal { [pscustomobject]@{ ExitCode = 0; StdOut = " M a.txt`n"; StdErr = '' } } -ModuleName Autopilot -ParameterFilter { $Arguments -contains 'status' }

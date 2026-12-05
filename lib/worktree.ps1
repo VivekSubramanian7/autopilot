@@ -128,21 +128,25 @@ function Get-WtAdminDir([string]$Clone, [string]$Path) {
   $root = Join-Path $Clone '.git/worktrees'
   if (-not (Test-Path -LiteralPath $root -PathType Container)) { return $null }
   $real = try { Resolve-ApPathManual $Path } catch { return $null }
+  $found = [System.Collections.Generic.List[string]]::new()
   foreach ($d in @(Get-ChildItem -LiteralPath $root -Directory -Force)) {
     if ($d.LinkTarget) { continue }
     $f = Get-Item -LiteralPath (Join-Path $d.FullName 'gitdir') -Force -ErrorAction SilentlyContinue
     if (-not $f -or $f.PSIsContainer -or $f.LinkTarget -or $f.Length -gt 4096) { continue }
     $line = [string](Get-Content -LiteralPath $f.FullName -TotalCount 1)
-    if (-not $line -or -not [IO.Path]::IsPathRooted($line)) { continue }
+    if (-not $line) { continue }
+    # git 2.48+ with worktree.useRelativePaths writes a path relative to the admin dir.
+    if (-not [IO.Path]::IsPathRooted($line)) { $line = Join-Path $d.FullName $line }
     $target = try { Resolve-ApPathManual (Split-Path -Parent $line) } catch { continue }
-    if ($target -ceq $real) { return $d.FullName }
+    if ($target -ceq $real) { $found.Add($d.FullName) }
   }
-  $null
+  if ($found.Count -eq 1) { $found[0] } else { $null }   # none or several: not verifiable
 }
 
 # The git prefix for a host command inside a worktree: explicit admin dir and work tree, never `-C <path>`, no fsmonitor, no hooks.
 function Get-WtHardGit([string]$Admin, [string]$Path) {
-  @("--git-dir=$Admin", "--work-tree=$Path", '-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null')
+  @("--git-dir=$Admin", "--work-tree=$Path", '-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null',
+    '-c', 'submodule.recurse=false', '-c', 'diff.ignoreSubmodules=all')   # a submodule's own .git is sandbox-written too
 }
 
 # ---- clean-up ----
@@ -213,7 +217,7 @@ function Remove-ApWorktrees {
             Write-Error "autopilot sweep: kept idle worktree $($wt.Path): it cannot be verified as the clone's own worktree." -ErrorAction Continue
             $remove = $false
           } else {
-            $st = Invoke-ApExternal -Name 'git' -Arguments ((Get-WtHardGit $admin $wt.Path) + @('status', '--porcelain'))
+            $st = Invoke-ApExternal -Name 'git' -Arguments ((Get-WtHardGit $admin $wt.Path) + @('status', '--porcelain', '--ignore-submodules=all'))
             if ($st.ExitCode -ne 0) { throw (New-ApError -Id 'ApExternalError' -Message "git status exited $($st.ExitCode): $($st.StdErr.Trim())") }
             if (([string]$st.StdOut).Trim()) {
               Write-Error "autopilot sweep: kept idle worktree $($wt.Path): it has uncommitted changes." -ErrorAction Continue
