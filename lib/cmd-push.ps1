@@ -19,7 +19,7 @@ $script:PushHardConfig = @(   # spike: M7 (credential helper: gh's, as `gh auth 
 # no url.*.insteadOf, include.path or other setting from a config the caller may have planted reaches the push. Only the
 # clone's own config (denyWrite for the sandbox) and the fixed settings above remain.
 function Get-PushGitEnv {
-  $e = Get-ApHardHostEnv
+  $e = Get-WtHardEnv   # push runs inside the worktree like the rest: no attributes from it either
   $e['GIT_CONFIG_NOSYSTEM'] = '1'
   $e['GIT_CONFIG_GLOBAL'] = '/dev/null'
   $e

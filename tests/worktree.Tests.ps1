@@ -149,6 +149,7 @@ Describe 'Remove-ApWorktrees' {
       $admin = Join-Path $script:clone ".git/worktrees/$f"
       New-Item -ItemType Directory -Path $admin -Force | Out-Null
       Set-Content (Join-Path $admin 'gitdir') (Join-Path (Resolve-ApPathManual (Join-Path $script:clone ".wt/$f")) '.git')
+      Set-Content (Join-Path $admin 'commondir') '../..'
     }
     $list = @(
       "worktree $script:clone`nHEAD aaa`nbranch refs/heads/main`n"
@@ -323,5 +324,78 @@ Describe 'C1: host git on the main clone (real git)' {
     $snap = @{ Repo = 'o/r'; PullRequests = @(); StoryPrs = @(); MergedSince = @() }
     { Remove-ApWorktrees -Snapshot $snap -Now ([DateTimeOffset]::UtcNow) -Workspace $script:ws } | Should -Throw -ErrorId 'ApWorktreeError'
     Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 0 -ParameterFilter { $Name -eq 'git' }
+  }
+}
+
+Describe 'R2: Get-WtAdminDir checks the commondir host-side, and host git in a worktree reads no attributes (real git)' {
+  BeforeAll { function script:AdminOf { & (Get-Module Autopilot) { param($c, $p) Get-WtAdminDir $c $p } $script:clone $script:wtPath } }
+  BeforeEach {
+    $script:ws = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+    $script:clone = Join-Path $script:ws 'o__r'
+    New-Item -ItemType Directory -Path $script:clone -Force | Out-Null
+    & git -C $script:clone init -q -b main 2>&1 | Out-Null
+    & git -C $script:clone -c user.name=t -c user.email=t@t commit -q --allow-empty -m init 2>&1 | Out-Null
+    $script:wtPath = Join-Path $script:clone '.wt/feat'
+    & git -C $script:clone worktree add -q -b feat $script:wtPath 2>&1 | Out-Null
+    $script:adminDir = Join-Path $script:clone '.git/worktrees/feat'
+  }
+  It 'still returns the admin dir of a normal git worktree add (relative ../.. commondir)' {
+    (Get-Content (Join-Path $script:adminDir 'commondir') -TotalCount 1) | Should -Be '../..'
+    AdminOf | Should -Be $script:adminDir
+  }
+  It 'accepts an absolute commondir that names the clone .git' {
+    Set-Content (Join-Path $script:adminDir 'commondir') (Join-Path $script:clone '.git')
+    AdminOf | Should -Be $script:adminDir
+  }
+  It 'returns $null when commondir points elsewhere (into the worktree)' {
+    New-Item -ItemType Directory -Path (Join-Path $script:wtPath 'evil') | Out-Null
+    Set-Content (Join-Path $script:adminDir 'commondir') (Join-Path $script:wtPath 'evil')
+    AdminOf | Should -BeNullOrEmpty
+  }
+  It 'returns $null when commondir points at a sibling of the clone .git by a relative path' {
+    Set-Content (Join-Path $script:adminDir 'commondir') '../../../.wt'
+    AdminOf | Should -BeNullOrEmpty
+  }
+  It 'returns $null when there is no commondir' {
+    Remove-Item (Join-Path $script:adminDir 'commondir')
+    AdminOf | Should -BeNullOrEmpty
+  }
+  It 'returns $null when commondir is a symbolic link, even to the right place' -Skip:($IsWindows) {
+    $good = Join-Path $script:ws 'good-commondir'
+    Set-Content $good '../..'
+    Remove-Item (Join-Path $script:adminDir 'commondir')
+    New-Item -ItemType SymbolicLink -Path (Join-Path $script:adminDir 'commondir') -Target $good | Out-Null
+    AdminOf | Should -BeNullOrEmpty
+  }
+  It 'returns $null when config.worktree is a symbolic link' -Skip:($IsWindows) {
+    $other = Join-Path $script:ws 'cw'
+    Set-Content $other '[core]'
+    New-Item -ItemType SymbolicLink -Path (Join-Path $script:adminDir 'config.worktree') -Target $other | Out-Null
+    AdminOf | Should -BeNullOrEmpty
+  }
+  It 'Get-WtHardEnv adds the empty-tree attribute source and the attributesFile pin to the hardened environment' {
+    $e = & (Get-Module Autopilot) { Get-WtHardEnv }
+    $e['GIT_ATTR_SOURCE'] | Should -Be '4b825dc642cb6eb9a060e54bf8d69288fbee4904'
+    $base = & (Get-Module Autopilot) { Get-ApHardHostEnv }
+    [int]$e['GIT_CONFIG_COUNT'] | Should -Be ([int]$base['GIT_CONFIG_COUNT'] + 1)
+    $n = [int]$base['GIT_CONFIG_COUNT']
+    $e["GIT_CONFIG_KEY_$n"] | Should -Be 'core.attributesFile'
+    $e["GIT_CONFIG_VALUE_$n"] | Should -Be '/dev/null'
+    foreach ($k in $base.Keys) { if ($k -ne 'GIT_CONFIG_COUNT') { $e[$k] | Should -Be $base[$k] } }
+  }
+  It 'the sweep status check runs with that environment' {
+    Mock Get-ApDockerContext { @{ Name = 'colima'; Socket = '/s'; Env = @{ DOCKER_HOST = 'unix:///s' } } } -ModuleName Autopilot
+    $list = "worktree $script:clone`nHEAD aaa`nbranch refs/heads/main`n`nworktree $script:wtPath`nHEAD bbb`nbranch refs/heads/feat`n"
+        Mock Invoke-ApExternal { [pscustomobject]@{ ExitCode = 0; StdOut = ''; StdErr = '' } } -ModuleName Autopilot
+    Mock Invoke-ApExternal { [pscustomobject]@{ ExitCode = 0; StdOut = $list; StdErr = '' } }.GetNewClosure() -ModuleName Autopilot -ParameterFilter { $Name -eq 'git' -and $Arguments -contains 'list' }
+    $snap = @{ Repo = 'o/r'; PullRequests = @(); StoryPrs = @(); MergedSince = @() }
+    (Get-Item $script:wtPath).LastWriteTimeUtc = [DateTime]::UtcNow.AddDays(-30)
+    foreach ($n in 'HEAD', 'index') { $f = Join-Path $script:adminDir $n; if (Test-Path $f) { (Get-Item $f).LastWriteTimeUtc = [DateTime]::UtcNow.AddDays(-30) } }
+    Remove-ApWorktrees -Snapshot $snap -Now ([DateTimeOffset]::UtcNow) -Workspace $script:ws | Out-Null
+    Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 1 -Exactly -ParameterFilter {
+      $Name -eq 'git' -and $Arguments -contains 'status' -and $Environment['GIT_ATTR_SOURCE'] -eq '4b825dc642cb6eb9a060e54bf8d69288fbee4904' -and
+        ($Environment.Keys | Where-Object { $_ -like 'GIT_CONFIG_KEY_*' -and $Environment[$_] -eq 'core.attributesFile' }) -and
+        ($Environment.Keys | Where-Object { $_ -like 'GIT_CONFIG_VALUE_*' -and $Environment[$_] -eq '/dev/null' })
+    }
   }
 }

@@ -21,6 +21,7 @@ BeforeAll {
     $gd = Join-Path $Ws "o__r/.git/worktrees/$Name"
     New-Item -ItemType Directory -Path $gd -Force | Out-Null
     Set-Content (Join-Path $gd 'gitdir') $Pointer
+    Set-Content (Join-Path $gd 'commondir') '../..'
   }
   # The mocked `worktree add` creates the folder and, like git, the clone's admin dir with its back-pointer.
   function script:Mock-WtAdd([string]$Ws, [string]$Name) {
@@ -30,6 +31,7 @@ BeforeAll {
     Mock Invoke-ApExternal -ModuleName Autopilot -ParameterFilter { $Arguments -contains 'worktree' -and $Arguments -contains 'add' } -MockWith ({
         New-Item -ItemType Directory -Path $made, $gd -Force | Out-Null
         Set-Content (Join-Path $gd 'gitdir') $ptr
+        Set-Content (Join-Path $gd 'commondir') '../..'
         [pscustomobject]@{ ExitCode = 0; StdOut = ''; StdErr = '' }
       }.GetNewClosure())
   }
@@ -147,6 +149,15 @@ Describe 'Invoke-ApWorktreePrepareCommand (mocked git)' {
     New-Item -ItemType Directory -Path (Join-Path $script:ws 'elsewhere') | Out-Null
     (Prepare).Code | Should -Be 5                                            # back-pointer names another worktree
     Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 0 -ParameterFilter { $Arguments -contains 'status' -or $Arguments -contains 'reset' -or $Arguments -contains 'merge-base' }
+  }
+  It 'runs git inside a reused worktree with no attributes from it (GIT_ATTR_SOURCE, attributesFile pinned)' {
+    New-ExistingWt $script:ws 'agent-issue-12-s1'
+    Write-Queue (Q @{})
+    (Prepare).Code | Should -Be 0
+    Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 1 -Exactly -ParameterFilter {
+      $Arguments -contains 'status' -and $Environment['GIT_ATTR_SOURCE'] -eq '4b825dc642cb6eb9a060e54bf8d69288fbee4904' -and
+        @($Environment.Keys | Where-Object { $_ -like 'GIT_CONFIG_KEY_*' -and $Environment[$_] -eq 'core.attributesFile' }).Count -eq 1
+    }
   }
   It 'never uses a gitdir planted in .git, including one that reaches a sandbox-made dir with ".." after a symlink' -Skip:($IsWindows) {
     New-ExistingWt $script:ws 'agent-issue-12-s1'

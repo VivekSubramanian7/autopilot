@@ -141,7 +141,23 @@ function Get-WtAdminDir([string]$Clone, [string]$Path) {
     $target = try { Resolve-ApPathManual (Split-Path -Parent $line) } catch { continue }
     if ($target -ceq $real) { $found.Add($d.FullName) }
   }
-  if ($found.Count -eq 1) { $found[0] } else { $null }   # none or several: not verifiable
+  if ($found.Count -ne 1) { return $null }   # none or several: not verifiable
+  if (-not (Test-WtAdminCommonDir $Clone $found[0])) { return $null }
+  $found[0]
+}
+
+# git reads <admin>/commondir to find the common dir (config, hooks, objects). The sandbox is denied writing it, but host git
+# must not rest on that: the file must be a plain file whose first line (relative to the admin dir unless rooted; git writes
+# ../..) resolves to exactly <clone>/.git. A config.worktree that is a link is refused too.
+function Test-WtAdminCommonDir([string]$Clone, [string]$Admin) {
+  $f = Get-Item -LiteralPath (Join-Path $Admin 'commondir') -Force -ErrorAction SilentlyContinue
+  if (-not $f -or $f.PSIsContainer -or $f.LinkTarget -or $f.Length -gt 4096) { return $false }
+  $cw = Get-Item -LiteralPath (Join-Path $Admin 'config.worktree') -Force -ErrorAction SilentlyContinue
+  if ($cw -and $cw.LinkTarget) { return $false }
+  $line = ([string](Get-Content -LiteralPath $f.FullName -TotalCount 1)).Trim()
+  if (-not $line) { return $false }
+  if (-not [IO.Path]::IsPathRooted($line)) { $line = Join-Path $Admin $line }
+  try { (Resolve-ApPathManual $line) -ceq (Resolve-ApPathManual (Join-Path $Clone '.git')) } catch { $false }
 }
 
 # C1: the git prefix for a host command on the main clone: --git-dir=<clone>/.git, never `-C <clone>`, so git never searches
@@ -171,6 +187,24 @@ function Invoke-WtCloneGit([string]$Clone, [string[]]$GitArgs) {
 function Get-WtHardGit([string]$Admin, [string]$Path) {
   @("--git-dir=$Admin", "--work-tree=$Path", '-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null',
     '-c', 'submodule.recurse=false', '-c', 'diff.ignoreSubmodules=all')   # a submodule's own .git is sandbox-written too
+}
+
+# The empty tree: with GIT_ATTR_SOURCE pointing at it, host git reads no .gitattributes the sandbox wrote (git 2.40+), so no
+# filter, diff or merge driver the attributes name can run.
+$script:WtEmptyTree = '4b825dc642cb6eb9a060e54bf8d69288fbee4904'
+
+# The environment of every host git that runs inside a worktree: Get-ApHardHostEnv plus no attributes from the worktree
+# (GIT_ATTR_SOURCE) and no global attributes file (core.attributesFile=/dev/null, through GIT_CONFIG_COUNT).
+function Get-WtHardEnv {
+  [OutputType([hashtable])]
+  param()
+  $e = Get-ApHardHostEnv
+  $n = [int]$e['GIT_CONFIG_COUNT']
+  $e["GIT_CONFIG_KEY_$n"] = 'core.attributesFile'
+  $e["GIT_CONFIG_VALUE_$n"] = '/dev/null'
+  $e['GIT_CONFIG_COUNT'] = "$($n + 1)"
+  $e['GIT_ATTR_SOURCE'] = $script:WtEmptyTree
+  $e
 }
 
 # ---- clean-up ----
@@ -242,7 +276,7 @@ function Remove-ApWorktrees {
             Write-Error "autopilot sweep: kept idle worktree $($wt.Path): it cannot be verified as the clone's own worktree." -ErrorAction Continue
             $remove = $false
           } else {
-            $st = Invoke-ApExternal -Name 'git' -Arguments ((Get-WtHardGit $admin $wt.Path) + @('status', '--porcelain', '--ignore-submodules=all')) -Environment (Get-ApHardHostEnv) -CleanEnvironment
+            $st = Invoke-ApExternal -Name 'git' -Arguments ((Get-WtHardGit $admin $wt.Path) + @('status', '--porcelain', '--ignore-submodules=all')) -Environment (Get-WtHardEnv) -CleanEnvironment
             if ($st.ExitCode -ne 0) { throw (New-ApError -Id 'ApExternalError' -Message "git status exited $($st.ExitCode): $($st.StdErr.Trim())") }
             if (([string]$st.StdOut).Trim()) {
               Write-Error "autopilot sweep: kept idle worktree $($wt.Path): it has uncommitted changes." -ErrorAction Continue

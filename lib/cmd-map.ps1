@@ -6,10 +6,6 @@
 # hook or repo-controlled setting runs. Claude gets no GitHub credential.
 # Exit 0 mapped (or already mapped), 1 usage, config or a failed check, 2 git or gh failure.
 
-# The empty tree: with GIT_ATTR_SOURCE pointing at it, host git reads no .gitattributes the mapper wrote (git 2.40+), so no
-# filter, diff or merge driver the attributes name can run.
-$script:MapEmptyTree = '4b825dc642cb6eb9a060e54bf8d69288fbee4904'
-
 $script:MapPrBody = @'
 <!-- autopilot:map -->
 `autopilot map` drafted this repo's knowledge layer: `CLAUDE.md`, the feature registry and one card per feature (and, when the repo had no sandbox recipe, `.autopilot/Dockerfile`). autopilot checked that the registry reads, that every path and card exists and that nothing else changed.
@@ -20,13 +16,7 @@ This is a draft for you to correct. Edit anything here before you merge, and edi
 # Host git for the map flow: the hardened clean environment, plus no attributes from the worktree (GIT_ATTR_SOURCE) and no
 # global attributes file. Returns the result; Invoke-MapGit throws on a non-zero exit.
 function Invoke-MapGitRaw([string[]]$GitArgs) {
-  $e = Get-ApHardHostEnv
-  $n = [int]$e['GIT_CONFIG_COUNT']
-  $e["GIT_CONFIG_KEY_$n"] = 'core.attributesFile'
-  $e["GIT_CONFIG_VALUE_$n"] = '/dev/null'
-  $e['GIT_CONFIG_COUNT'] = "$($n + 1)"
-  $e['GIT_ATTR_SOURCE'] = $script:MapEmptyTree
-  Invoke-ApExternal -Name 'git' -Arguments $GitArgs -Environment $e -CleanEnvironment
+  Invoke-ApExternal -Name 'git' -Arguments $GitArgs -Environment (Get-WtHardEnv) -CleanEnvironment
 }
 
 function Invoke-MapGit([string[]]$GitArgs) {
