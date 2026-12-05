@@ -65,3 +65,166 @@ Describe 'Get-ApItemFolder' {
     Folder @{ Repo = 'o/r'; Kind = 'issue'; Number = 3; Index = 2 } | Should -Be (Join-Path '/ws' 'o__r/.wt/_detached-r1-2')
   }
 }
+
+Describe 'Resolve-ApItemWorktree' {
+  BeforeEach {
+    $env:AUTOPILOT_HOME = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+    $script:ws = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $env:AUTOPILOT_HOME, $script:ws | Out-Null
+    Set-Content (Get-ApPaths).Config "version: 1`nworkspace: $script:ws`nschedule:`n  timezone: UTC`nrepos:`n  - name: o/r`n"
+    $script:runDir = Join-Path (Get-ApPaths).Runs 'r1'
+    New-Item -ItemType Directory -Path $script:runDir | Out-Null
+    function script:Write-Queue([string]$Phase, $Items) {
+      Set-Content (Join-Path $script:runDir "queue-$Phase.json") (ConvertTo-Json @{ runId = 'r1'; phase = $Phase; items = @($Items) } -Depth 5)
+    }
+  }
+  AfterAll { Remove-Item Env:AUTOPILOT_HOME -ErrorAction SilentlyContinue }
+
+  It 'accepts a worktree inside a workspace that lives under TestDrive (a /var symlink on macOS)' {
+    $wt = Join-Path $script:ws 'o__r/.wt/pr-7'
+    New-Item -ItemType Directory -Path $wt -Force | Out-Null
+    Write-Queue 'work' @{ index = 2; worktree = $wt }
+    Resolve-ApItemWorktree -RunId r1 -Index 2 | Should -Be (Resolve-ApRealPath $wt)
+  }
+  It 'looks in queue-plan.json when the index is not in queue-work.json' {
+    $wt = Join-Path $script:ws 'o__r/.wt/_detached-r1-1'
+    New-Item -ItemType Directory -Path $wt -Force | Out-Null
+    Write-Queue 'work' @{ index = 2; worktree = (Join-Path $script:ws 'nope') }
+    Write-Queue 'plan' @{ index = 1; worktree = $wt }
+    Resolve-ApItemWorktree -RunId r1 -Index 1 | Should -Be (Resolve-ApRealPath $wt)
+  }
+  It 'refuses a worktree outside the workspace' {
+    $out = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $out | Out-Null
+    Write-Queue 'work' @{ index = 1; worktree = $out }
+    { Resolve-ApItemWorktree -RunId r1 -Index 1 } | Should -Throw -ErrorId 'ApWorktreeError'
+  }
+  It 'refuses a ".." escape' {
+    $out = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $out | Out-Null
+    New-Item -ItemType Directory -Path (Join-Path $script:ws 'o__r') | Out-Null
+    Write-Queue 'work' @{ index = 1; worktree = (Join-Path $script:ws "o__r/../../$(Split-Path $out -Leaf)") }
+    { Resolve-ApItemWorktree -RunId r1 -Index 1 } | Should -Throw -ErrorId 'ApWorktreeError'
+  }
+  It 'refuses a symlink inside the workspace that points outside it' -Skip:($IsWindows) {
+    $out = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $out, (Join-Path $script:ws 'o__r/.wt') -Force | Out-Null
+    $link = Join-Path $script:ws 'o__r/.wt/pr-9'
+    New-Item -ItemType SymbolicLink -Path $link -Target $out | Out-Null
+    Write-Queue 'work' @{ index = 1; worktree = $link }
+    { Resolve-ApItemWorktree -RunId r1 -Index 1 } | Should -Throw -ErrorId 'ApWorktreeError'
+  }
+  It 'refuses the workspace itself and a worktree that does not exist' {
+    Write-Queue 'work' @(@{ index = 1; worktree = $script:ws }, @{ index = 2; worktree = (Join-Path $script:ws 'gone') })
+    { Resolve-ApItemWorktree -RunId r1 -Index 1 } | Should -Throw -ErrorId 'ApWorktreeError'
+    { Resolve-ApItemWorktree -RunId r1 -Index 2 } | Should -Throw -ErrorId 'ApWorktreeError'
+  }
+  It 'throws for an unknown item and a bad run id' {
+    Write-Queue 'work' @{ index = 1; worktree = $script:ws }
+    { Resolve-ApItemWorktree -RunId r1 -Index 9 } | Should -Throw -ErrorId 'ApStateError'
+    { Resolve-ApItemWorktree -RunId '../x' -Index 1 } | Should -Throw -ErrorId 'ApStateError'
+  }
+}
+
+Describe 'Resolve-ApRealPath' {
+  It 'follows symlinks component by component when /bin/realpath is not used' -Skip:($IsWindows) {
+    $real = Join-Path $TestDrive 'real/sub'
+    New-Item -ItemType Directory -Path $real -Force | Out-Null
+    New-Item -ItemType SymbolicLink -Path (Join-Path $TestDrive 'link') -Target (Join-Path $TestDrive 'real') | Out-Null
+    $viaLink = Join-Path $TestDrive 'link/sub'
+    (Resolve-ApPathManual $viaLink) | Should -Be (Resolve-ApPathManual $real)
+    (Resolve-ApPathManual $viaLink) | Should -Be (Resolve-ApRealPath $real)
+  }
+}
+
+Describe 'Remove-ApWorktrees' {
+  BeforeEach {
+    $script:ws = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+    $script:clone = Join-Path $script:ws 'o__r'
+    $script:now = [DateTimeOffset]::Parse('2026-12-10T12:00:00Z')
+    foreach ($f in 'agent-issue-1-s1', 'agent-issue-2-s1', 'feature-x', '_detached-r1-1', 'pr-30') {
+      New-Item -ItemType Directory -Path (Join-Path $script:clone ".wt/$f") -Force | Out-Null
+      (Get-Item (Join-Path $script:clone ".wt/$f")).LastWriteTimeUtc = $script:now.UtcDateTime.AddHours(-2)
+    }
+    $list = @(
+      "worktree $script:clone`nHEAD aaa`nbranch refs/heads/main`n"
+      "worktree $script:clone/.wt/agent-issue-1-s1`nHEAD bbb`nbranch refs/heads/agent/issue-1-s1`n"
+      "worktree $script:clone/.wt/agent-issue-2-s1`nHEAD ccc`nbranch refs/heads/agent/issue-2-s1`n"
+      "worktree $script:clone/.wt/feature-x`nHEAD ddd`nbranch refs/heads/feature/x`n"
+      "worktree $script:clone/.wt/_detached-r1-1`nHEAD eee`ndetached`n"
+      "worktree $script:clone/.wt/pr-30`nHEAD fff`ndetached`n"
+    ) -join "`n"
+    $script:listOut = $list
+    Mock Get-ApDockerContext { @{ Name = 'colima'; Socket = '/s'; Env = @{ DOCKER_HOST = 'unix:///s' } } } -ModuleName Autopilot
+    Mock Invoke-ApExternal { [pscustomobject]@{ ExitCode = 0; StdOut = ''; StdErr = '' } } -ModuleName Autopilot
+    $lo = $list
+    Mock Invoke-ApExternal { [pscustomobject]@{ ExitCode = 0; StdOut = $lo; StdErr = '' } } -ModuleName Autopilot -ParameterFilter { $Name -eq 'git' -and $Arguments -contains 'list' }
+    function script:Snap($Extra = @{}) {
+      $s = @{ Repo = 'o/r'; PullRequests = @(); MergedSince = @(); StoryPrs = @() }
+      foreach ($k in $Extra.Keys) { $s[$k] = $Extra[$k] }
+      $s
+    }
+  }
+
+  It 'removes the worktree of a merged story PR and keeps one with an open PR' {
+    $snap = Snap @{
+      StoryPrs     = @(@{ Number = 11; Issue = 1; StoryId = 's1'; State = 'merged'; HeadRef = 'agent/issue-1-s1' }, @{ Number = 12; Issue = 2; StoryId = 's1'; State = 'open'; HeadRef = 'agent/issue-2-s1' })
+      PullRequests = @(@{ Number = 12; HeadRef = 'agent/issue-2-s1'; IsCrossRepository = $false })
+    }
+    $removed = @(Remove-ApWorktrees -Snapshot $snap -Now $script:now -Workspace $script:ws)
+    $removed | Should -Be @("$script:clone/.wt/agent-issue-1-s1")
+    Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 1 -Exactly -ParameterFilter { $Name -eq 'git' -and ($Arguments -join ' ') -like '-C * worktree remove --force *agent-issue-1-s1' }
+    Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 0 -ParameterFilter { $Arguments -contains 'remove' -and $Arguments[-1] -like '*agent-issue-2-s1' }
+    Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 1 -Exactly -ParameterFilter { $Name -eq 'git' -and ($Arguments -join ' ') -like '-C * worktree prune' }
+  }
+  It 'removes the worktree of a branch whose PR merged recently, and a pr-<n> folder whose PR number merged' {
+    $snap = Snap @{ MergedSince = @(@{ Number = 5; HeadRef = 'feature/x'; MergedAt = '2026-12-10T00:00:00Z' }, @{ Number = 30; HeadRef = 'patch-1'; MergedAt = '2026-12-10T00:00:00Z' }) }
+    $removed = @(Remove-ApWorktrees -Snapshot $snap -Now $script:now -Workspace $script:ws)
+    $removed | Should -Contain "$script:clone/.wt/feature-x"
+    $removed | Should -Contain "$script:clone/.wt/pr-30"
+    $removed.Count | Should -Be 2
+  }
+  It 'removes a worktree whose PR was closed without merging' {
+    $snap = Snap @{ StoryPrs = @(@{ Number = 12; Issue = 2; StoryId = 's1'; State = 'closed'; HeadRef = 'agent/issue-2-s1' }) }
+    @(Remove-ApWorktrees -Snapshot $snap -Now $script:now -Workspace $script:ws) | Should -Be @("$script:clone/.wt/agent-issue-2-s1")
+  }
+  It 'removes a detached worktree older than a day, and any worktree untouched for more than 7 days' {
+    (Get-Item "$script:clone/.wt/_detached-r1-1").LastWriteTimeUtc = $script:now.UtcDateTime.AddHours(-25)
+    (Get-Item "$script:clone/.wt/feature-x").LastWriteTimeUtc = $script:now.UtcDateTime.AddDays(-8)
+    (Get-Item "$script:clone/.wt/agent-issue-2-s1").LastWriteTimeUtc = $script:now.UtcDateTime.AddDays(-6)
+    $removed = @(Remove-ApWorktrees -Snapshot (Snap) -Now $script:now -Workspace $script:ws)
+    @($removed | ForEach-Object { Split-Path $_ -Leaf } | Sort-Object) | Should -Be @('_detached-r1-1', 'feature-x')
+  }
+  It 'keeps everything that is recent, open and not merged' {
+    @(Remove-ApWorktrees -Snapshot (Snap) -Now $script:now -Workspace $script:ws).Count | Should -Be 0
+    Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 0 -ParameterFilter { $Arguments -contains 'remove' }
+  }
+  It 'removes the containers labelled with the worktree folder, before the worktree' {
+    Mock Invoke-ApExternal { [pscustomobject]@{ ExitCode = 0; StdOut = "abc123`ndef456`n"; StdErr = '' } } -ModuleName Autopilot -ParameterFilter { $Name -eq 'docker' -and $Arguments -contains 'ps' }
+    $snap = Snap @{ StoryPrs = @(@{ Number = 11; Issue = 1; StoryId = 's1'; State = 'merged'; HeadRef = 'agent/issue-1-s1' }) }
+    Remove-ApWorktrees -Snapshot $snap -Now $script:now -Workspace $script:ws | Out-Null
+    Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 1 -Exactly -ParameterFilter {
+      $Name -eq 'docker' -and ($Arguments -join ' ') -eq 'ps -aq --filter label=autopilot.worktree=agent-issue-1-s1' -and $Environment['DOCKER_HOST'] -eq 'unix:///s'
+    }
+    Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 1 -Exactly -ParameterFilter {
+      $Name -eq 'docker' -and ($Arguments -join ' ') -eq 'rm -f abc123 def456' -and $Environment['DOCKER_HOST'] -eq 'unix:///s'
+    }
+  }
+  It 'does not call docker rm when there are no containers' {
+    $snap = Snap @{ StoryPrs = @(@{ Number = 11; Issue = 1; StoryId = 's1'; State = 'merged'; HeadRef = 'agent/issue-1-s1' }) }
+    Remove-ApWorktrees -Snapshot $snap -Now $script:now -Workspace $script:ws | Out-Null
+    Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 0 -ParameterFilter { $Name -eq 'docker' -and $Arguments -contains 'rm' }
+  }
+  It 'keeps a worktree whose containers could not be listed, removes the others, and throws at the end' {
+    Mock Invoke-ApExternal { [pscustomobject]@{ ExitCode = 1; StdOut = ''; StdErr = 'cannot connect' } } -ModuleName Autopilot -ParameterFilter { $Name -eq 'docker' -and $Arguments -contains 'ps' -and $Arguments[-1] -like '*agent-issue-1-s1' }
+    $snap = Snap @{ MergedSince = @(@{ Number = 5; HeadRef = 'feature/x' }, @{ Number = 6; HeadRef = 'agent/issue-1-s1' }) }
+    { Remove-ApWorktrees -Snapshot $snap -Now $script:now -Workspace $script:ws } | Should -Throw -ErrorId 'ApWorktreeError'
+    Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 1 -Exactly -ParameterFilter { $Arguments -contains 'remove' -and $Arguments[-1] -like '*feature-x' }
+    Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 0 -ParameterFilter { $Arguments -contains 'remove' -and $Arguments[-1] -like '*agent-issue-1-s1' }
+  }
+  It 'does nothing when the repo has no clone' {
+    Remove-Item $script:clone -Recurse -Force
+    @(Remove-ApWorktrees -Snapshot (Snap) -Now $script:now -Workspace $script:ws).Count | Should -Be 0
+    Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 0
+  }
+}

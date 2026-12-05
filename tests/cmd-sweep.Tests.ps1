@@ -108,3 +108,32 @@ Describe 'Invoke-ApSweepCommand' {
     @(Invoke-ApCli -Command sweep -Arguments @('--bogus') 2>$null 6>$null)[-1] | Should -Be 1
   }
 }
+
+Describe 'Invoke-ApSweepCommand worktree clean-up' {
+  BeforeEach {
+    $env:AUTOPILOT_HOME = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $env:AUTOPILOT_HOME | Out-Null
+    Set-Content (Get-ApPaths).Config "version: 1`nworkspace: /ws`nschedule:`n  timezone: UTC`nrepos:`n  - name: o/r`n  - name: o/s`n"
+    Mock Invoke-ApExternal { [pscustomobject]@{ ExitCode = 0; StdOut = ''; StdErr = '' } } -ModuleName Autopilot
+    Mock Get-ApRepoSnapshot -ModuleName Autopilot -MockWith { @{ Repo = $Repo; RegistryText = "features: []`n"; RepoFiles = [string[]]@(); Issues = @(); StoryPrs = @(); PullRequests = @() } }
+  }
+  AfterAll { Remove-Item Env:AUTOPILOT_HOME -ErrorAction SilentlyContinue }
+
+  It 'calls Remove-ApWorktrees for each repo with its snapshot' {
+    Mock Remove-ApWorktrees { @() } -ModuleName Autopilot
+    @(Invoke-ApSweepCommand 6>$null)[-1] | Should -Be 0
+    Should -Invoke Remove-ApWorktrees -ModuleName Autopilot -Times 2 -Exactly
+    Should -Invoke Remove-ApWorktrees -ModuleName Autopilot -Times 1 -Exactly -ParameterFilter { $Snapshot.Repo -eq 'o/r' -and $Workspace -eq '/ws' }
+  }
+  It 'reports a clean-up failure on stderr, exits 2 and still sweeps the next repo' {
+    Mock Remove-ApWorktrees { throw 'disk on fire Bearer abcdefghijklmnopqrstuvwxyz0123' } -ModuleName Autopilot -ParameterFilter { $Snapshot.Repo -eq 'o/r' }
+    Mock Remove-ApWorktrees { @() } -ModuleName Autopilot -ParameterFilter { $Snapshot.Repo -ne 'o/r' }
+    $all = @(Invoke-ApSweepCommand 2>&1 6>$null)
+    $all[-1] | Should -Be 2
+    $err = @($all | Where-Object { $_ -is [System.Management.Automation.ErrorRecord] })
+    $err.Count | Should -Be 1
+    [string]$err[0] | Should -Match 'o/r'
+    [string]$err[0] | Should -Not -Match 'abcdefghijkl'
+    Should -Invoke Remove-ApWorktrees -ModuleName Autopilot -Times 2 -Exactly
+  }
+}

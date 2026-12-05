@@ -2,6 +2,7 @@
 # `autopilot sweep [--repo <r>]`: deterministic clean-up at the end of a run.
 #  1. An agent:planned issue whose valid plan has every story merged is commented, loses agent:planned and is closed.
 #  2. A draft story PR whose story was dropped from, or re-touched in, a newer plan is closed so it stops holding its lane.
+#  3. The worktrees of finished work are removed (Remove-ApWorktrees).
 # It never removes agent:replan: the planner does that when it posts the new plan.
 
 function Test-ApSameTouch([string[]]$A, [string[]]$B) {
@@ -60,6 +61,11 @@ function Invoke-ApSweepRepo($Config, [string]$Repo, [DateTimeOffset]$Now, [Syste
       } catch { $Failures.Add((Protect-ApText "$Repo PR #$($pr.Number): $($_.Exception.Message)")) }
     }
   }
+
+  # Last: remove the worktrees (and containers) of finished work. A failure here is reported but never stops the sweep.
+  try {
+    foreach ($removed in @(Remove-ApWorktrees -Snapshot $snap -Now $Now -Workspace ([string]$Config['workspace']))) { Write-Host "Removed worktree $removed" }
+  } catch { $Failures.Add((Protect-ApText "${Repo}: $($_.Exception.Message)")) }
 }
 
 function Invoke-ApSweepCommand {

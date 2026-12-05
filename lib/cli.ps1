@@ -66,6 +66,11 @@ function Invoke-ApCliSweep([string[]]$Arguments) {
   Invoke-ApCliWithOptions 'sweep' $Arguments @() @('repo') { param($o) Invoke-ApSweepCommand -Repo ([string]$o.repo) }
 }
 
+function Invoke-ApCliWorktree([string[]]$Arguments) {
+  if ($Arguments.Count -eq 0 -or $Arguments[0] -cne 'prepare') { Write-Error 'autopilot worktree: usage: autopilot worktree prepare --item <run-id>/<index>' -ErrorAction Continue; return 1 }
+  Invoke-ApCliWithOptions 'worktree prepare' @($Arguments | Select-Object -Skip 1) @('item') @() { param($o) Invoke-ApWorktreePrepareCommand -Item $o.item }
+}
+
 function Invoke-ApCli {
   [CmdletBinding()]
   param(
@@ -82,6 +87,7 @@ function Invoke-ApCli {
   if ($Command -eq 'plan') { return Invoke-ApCliPlan -Arguments $Arguments }
   if ($Command -eq 'scope') { return Invoke-ApCliScope -Arguments $Arguments }
   if ($Command -eq 'sweep') { return Invoke-ApCliSweep -Arguments $Arguments }
+  if ($Command -eq 'worktree') { return Invoke-ApCliWorktree -Arguments $Arguments }
   Write-Host "autopilot: '$Command' isn't wired up yet (arguments: $($Arguments -join ' '))"
   return 1
 }

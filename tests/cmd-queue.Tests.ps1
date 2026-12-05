@@ -93,6 +93,17 @@ Describe 'Invoke-ApQueueCommand' {
     $file.items[0].worktree | Should -Be $item.worktree
   }
 
+  It 'records the branch, default branch and fork flag that worktree prepare needs' {
+    $fork = New-Pr 8; $fork.IsCrossRepository = $true; $fork.HeadRef = 'patch-1'
+    Set-Snap (New-Snap @{ PullRequests = @((New-Pr 7), $fork) })
+    $j = ((Invoke-Queue @{ Json = $true }).Out -join "`n") | ConvertFrom-Json
+    $j.items[0].branch | Should -Be 'feature/p7'
+    $j.items[0].defaultBranch | Should -Be 'main'
+    $j.items[0].crossRepository | Should -BeFalse
+    $j.items[1].branch | Should -Be 'patch-1'
+    $j.items[1].crossRepository | Should -BeTrue
+  }
+
   It 'fetches the failing log from the run id in the check DetailsUrl' {
     Set-Snap (New-Snap @{ PullRequests = @(New-Pr 7 @(@{ Name = 'unit'; Conclusion = 'FAILURE'; DetailsUrl = 'https://github.com/o/r/actions/runs/123/job/4' })) })
     $j = ((Invoke-Queue @{ Json = $true }).Out -join "`n") | ConvertFrom-Json

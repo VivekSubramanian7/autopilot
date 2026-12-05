@@ -58,3 +58,147 @@ function Get-ApItemFolder {
   if ($Item['Kind'] -eq 'pr' -and -not [string]$Item['StoryId']) { return "pr-$($Item['Number'])" }
   Get-ApItemBranch -Item $Item -Config $Config -RunId $RunId
 }
+
+# ---- Task 7B: resolving, preparing and removing the worktrees themselves ----
+
+# The queue file of the run that holds an item: queue-work.json first, then queue-plan.json. Returns the item as a hashtable.
+function Get-WtQueueItem([string]$RunId, [int]$Index) {
+  Assert-QcRunId $RunId
+  $dir = Join-Path (Get-ApPaths).Runs $RunId
+  foreach ($phase in 'work', 'plan') {
+    $file = Join-Path $dir "queue-$phase.json"
+    if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { continue }
+    $queue = Get-Content -LiteralPath $file -Raw | ConvertFrom-Json -AsHashtable
+    $hit = @(@($queue['items']) | Where-Object { [int]$_['index'] -eq $Index }) | Select-Object -First 1
+    if ($hit) { return $hit }
+  }
+  throw (New-ApError -Id 'ApStateError' -Message "Run $RunId has no queue item $Index.")
+}
+
+# Resolves symlinks one path component at a time (the fallback where /bin/realpath is absent). Throws if a component is missing.
+function Resolve-ApPathManual([string]$Path, [int]$Depth = 0) {
+  if ($Depth -gt 32) { throw (New-ApError -Id 'ApWorktreeError' -Message "Too many symbolic links resolving '$Path'.") }
+  $full = [IO.Path]::GetFullPath($Path)
+  $root = [IO.Path]::GetPathRoot($full)
+  $current = $root
+  foreach ($part in $full.Substring($root.Length).Split([IO.Path]::DirectorySeparatorChar, [StringSplitOptions]::RemoveEmptyEntries)) {
+    $next = Join-Path $current $part
+    $info = Get-Item -LiteralPath $next -Force -ErrorAction Stop
+    $target = if ($info.LinkTarget) { $info.ResolveLinkTarget($true) }
+    $current = if ($target) { Resolve-ApPathManual $target.FullName ($Depth + 1) } else { $next }
+  }
+  $current
+}
+
+# The real path of an existing file or folder. /bin/realpath (macOS 13+) when present, else component by component.
+function Resolve-ApRealPath([string]$Path) {
+  if (Test-Path -LiteralPath '/bin/realpath' -PathType Leaf) {
+    $r = Invoke-ApExternal -Name '/bin/realpath' -Arguments @($Path)
+    if ($r.ExitCode -ne 0) { throw (New-ApError -Id 'ApWorktreeError' -Message (Protect-ApText "Cannot resolve '$Path': $($r.StdErr.Trim())")) }
+    return ([string]$r.StdOut).Trim()
+  }
+  try { Resolve-ApPathManual $Path } catch [System.Management.Automation.ItemNotFoundException] {
+    throw (New-ApError -Id 'ApWorktreeError' -Message "Cannot resolve '$Path': it does not exist.")
+  }
+}
+
+# The worktree path of a queue item, as a real path that is verified to lie strictly inside <workspace>. Both sides are
+# resolved first, because on macOS /var and /tmp are symlinks and a link inside the workspace may point anywhere.
+function Resolve-ApItemWorktree {
+  [CmdletBinding()]
+  [OutputType([string])]
+  param([Parameter(Mandatory)][string]$RunId, [Parameter(Mandatory)][int]$Index)
+  $item = Get-WtQueueItem -RunId $RunId -Index $Index
+  $workspace = Resolve-ApRealPath ([string](Read-ApCommandConfig)['workspace'])
+  $worktree = Resolve-ApRealPath ([string]$item['worktree'])
+  $sep = [string][IO.Path]::DirectorySeparatorChar
+  $cmp = if ($sep -eq '\') { [StringComparison]::OrdinalIgnoreCase } else { [StringComparison]::Ordinal }
+  $prefix = $workspace.TrimEnd('/', '\') + $sep
+  if (-not $worktree.StartsWith($prefix, $cmp)) {
+    throw (New-ApError -Id 'ApWorktreeError' -Message "The worktree of item $RunId/$Index resolves to '$worktree', which is not inside the workspace '$workspace'.")
+  }
+  $worktree
+}
+
+# ---- clean-up ----
+
+# The newest sign of use: the folder, and the worktree's own HEAD and index files.
+function Get-WtLastTouch([string]$Path) {
+  $times = [System.Collections.Generic.List[datetime]]::new()
+  $times.Add((Get-Item -LiteralPath $Path).LastWriteTimeUtc)
+  $dotGit = Join-Path $Path '.git'
+  if (Test-Path -LiteralPath $dotGit -PathType Leaf) {
+    $gitDir = ((Get-Content -LiteralPath $dotGit -Raw) -replace '^gitdir:\s*', '').Trim()
+    foreach ($n in 'HEAD', 'index') {
+      $f = Join-Path $gitDir $n
+      if (Test-Path -LiteralPath $f -PathType Leaf) { $times.Add((Get-Item -LiteralPath $f).LastWriteTimeUtc) }
+    }
+  }
+  ($times | Measure-Object -Maximum).Maximum
+}
+
+# Worktrees of the clone that live under .wt/: @{ Path; Folder; Branch } (Branch is $null when detached).
+function Get-WtWorktrees([string]$Clone) {
+  $r = Invoke-ApExternal -Name 'git' -Arguments @('-C', $Clone, 'worktree', 'list', '--porcelain')
+  if ($r.ExitCode -ne 0) { throw (New-ApError -Id 'ApExternalError' -Message (Protect-ApText "git worktree list exited $($r.ExitCode): $($r.StdErr.Trim())")) }
+  foreach ($block in ([string]$r.StdOut -split '(?:\r?\n){2,}')) {
+    if ($block -cnotmatch '(?m)^worktree (.+?)\r?$') { continue }
+    $path = $Matches[1]
+    if ((Split-Path -Leaf (Split-Path -Parent $path)) -cne '.wt') { continue }
+    $branch = if ($block -cmatch '(?m)^branch refs/heads/(.+?)\r?$') { $Matches[1] }
+    @{ Path = $path; Folder = Split-Path -Leaf $path; Branch = $branch }
+  }
+}
+
+# Removes the worktrees (and their containers) that are finished: PR merged or closed, detached for over a day, or untouched
+# for over a week. Returns the removed paths. A failure on one worktree does not stop the others; the failures are thrown together
+# at the end. A worktree whose containers cannot be listed or removed is kept, so the next sweep can find them again.
+function Remove-ApWorktrees {
+  [CmdletBinding()]
+  [OutputType([string[]])]
+  param(
+    [Parameter(Mandatory)][System.Collections.IDictionary]$Snapshot,
+    [Parameter(Mandatory)][DateTimeOffset]$Now,
+    [string]$Workspace
+  )
+  if (-not $Workspace) { $Workspace = [string](Read-ApCommandConfig)['workspace'] }
+  $repo = [string]$Snapshot['Repo']
+  $clone = Join-Path $Workspace ($repo -replace '/', '__')
+  if (-not (Test-Path -LiteralPath $clone -PathType Container)) { return @() }
+
+  $open = @(@($Snapshot['PullRequests']) | Where-Object { $_ })
+  $done = @(@(@($Snapshot['StoryPrs']) | Where-Object { $_ -and $_['State'] -in 'merged', 'closed' }) + @(@($Snapshot['MergedSince']) | Where-Object { $_ }))
+  $removed = [System.Collections.Generic.List[string]]::new()
+  $failures = [System.Collections.Generic.List[string]]::new()
+
+  foreach ($wt in @(Get-WtWorktrees $clone)) {
+    try {
+      $isOpen = $wt.Branch -and @($open | Where-Object { -not $_['IsCrossRepository'] -and $_['HeadRef'] -ceq $wt.Branch }).Count
+      $finished = -not $isOpen -and (
+        ($wt.Branch -and @($done | Where-Object { $_['HeadRef'] -ceq $wt.Branch }).Count) -or
+        ($wt.Folder -cmatch '^pr-(\d+)$' -and @($done | Where-Object { [int]$_['Number'] -eq [int]$Matches[1] }).Count))
+      $remove = $finished
+      if (-not $remove -and (Test-Path -LiteralPath $wt.Path -PathType Container)) {
+        $age = $Now.UtcDateTime - (Get-WtLastTouch $wt.Path)
+        $remove = $age -gt [timespan]::FromDays(7) -or (-not $wt.Branch -and $age -gt [timespan]::FromDays(1))
+      }
+      if (-not $remove) { continue }
+
+      $env_ = (Get-ApDockerContext).Env
+      $ps = Invoke-ApExternal -Name 'docker' -Arguments @('ps', '-aq', '--filter', "label=autopilot.worktree=$($wt.Folder)") -Environment $env_
+      if ($ps.ExitCode -ne 0) { throw (New-ApError -Id 'ApExternalError' -Message "docker ps exited $($ps.ExitCode): $($ps.StdErr.Trim())") }
+      $ids = [string[]]@(([string]$ps.StdOut) -split '\s+' | Where-Object { $_ })
+      if ($ids.Count) {
+        $rm = Invoke-ApExternal -Name 'docker' -Arguments (@('rm', '-f') + $ids) -Environment $env_
+        if ($rm.ExitCode -ne 0) { throw (New-ApError -Id 'ApExternalError' -Message "docker rm exited $($rm.ExitCode): $($rm.StdErr.Trim())") }
+      }
+      $r = Invoke-ApExternal -Name 'git' -Arguments @('-C', $clone, 'worktree', 'remove', '--force', $wt.Path)
+      if ($r.ExitCode -ne 0) { throw (New-ApError -Id 'ApExternalError' -Message "git worktree remove exited $($r.ExitCode): $($r.StdErr.Trim())") }
+      $removed.Add($wt.Path)
+    } catch { $failures.Add((Protect-ApText "$($wt.Folder): $($_.Exception.Message)")) }
+  }
+  $prune = Invoke-ApExternal -Name 'git' -Arguments @('-C', $clone, 'worktree', 'prune')
+  if ($prune.ExitCode -ne 0) { $failures.Add((Protect-ApText "git worktree prune exited $($prune.ExitCode): $($prune.StdErr.Trim())")) }
+  if ($failures.Count) { throw (New-ApError -Id 'ApWorktreeError' -Message "Worktree clean-up of ${repo}: $($failures -join '; ')") }
+  [string[]]$removed
+}

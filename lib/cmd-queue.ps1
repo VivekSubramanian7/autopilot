@@ -99,6 +99,9 @@ function Invoke-ApQueueCommand {
       $out.Add([ordered]@{
           index = $index; repo = $item.Repo; number = $item.Number; kind = $item.Kind; storyId = $item.StoryId
           jobs = [string[]]@($item.Jobs); model = $item.Model; stale = [bool]$item.Stale; brief = $briefPath; worktree = $worktree
+          # What `autopilot worktree prepare` needs: the real branch (head ref for a PR), the base to cut from, and whether the head is on a fork.
+          branch = Get-ApItemBranch -Item $full -Config $config -RunId $runId
+          defaultBranch = [string]$snap.DefaultBranch; crossRepository = [bool]($pr -and $pr.IsCrossRepository)
         })
       $index++
     }
