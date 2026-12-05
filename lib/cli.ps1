@@ -35,6 +35,37 @@ function Invoke-ApCliQueue {
   Invoke-ApQueueCommand @queueArgs
 }
 
+# Runs one command with --name value options; usage problems exit 1.
+function Invoke-ApCliWithOptions([string]$Command, [string[]]$Arguments, [string[]]$Required, [string[]]$Optional, [scriptblock]$Run) {
+  $usage = "Usage: autopilot $Command " + ((@($Required | ForEach-Object { "--$_ <$_>" }) + @($Optional | ForEach-Object { "[--$_ <$_>]" })) -join ' ')
+  $parsed = ConvertFrom-ApCliOptions $Arguments (@($Required) + @($Optional))
+  $missing = @($Required | Where-Object { -not $parsed.Options.Contains($_) })
+  if ($parsed.Error -or $missing.Count) {
+    $why = if ($parsed.Error) { $parsed.Error } else { "--$($missing[0]) is required" }
+    Write-Error "autopilot ${Command}: $why. $usage" -ErrorAction Continue
+    return 1
+  }
+  & $Run $parsed.Options
+}
+
+function Invoke-ApCliPlan([string[]]$Arguments) {
+  if ($Arguments.Count -eq 0 -or $Arguments[0] -cne 'validate') { Write-Error 'autopilot plan: usage: autopilot plan validate --repo <repo> --file <path>' -ErrorAction Continue; return 1 }
+  Invoke-ApCliWithOptions 'plan validate' @($Arguments | Select-Object -Skip 1) @('repo', 'file') @() { param($o) Invoke-ApPlanValidateCommand -Repo $o.repo -File $o.file }
+}
+
+function Invoke-ApCliScope([string[]]$Arguments) {
+  Invoke-ApCliWithOptions 'scope' $Arguments @('repo', 'pr') @() {
+    param($o)
+    $n = 0
+    if (-not [int]::TryParse($o.pr, [ref]$n) -or $n -lt 1) { Write-Error 'autopilot scope: --pr must be a PR number.' -ErrorAction Continue; return 1 }
+    Invoke-ApScopeCommand -Repo $o.repo -Pr $n
+  }
+}
+
+function Invoke-ApCliSweep([string[]]$Arguments) {
+  Invoke-ApCliWithOptions 'sweep' $Arguments @() @('repo') { param($o) Invoke-ApSweepCommand -Repo ([string]$o.repo) }
+}
+
 function Invoke-ApCli {
   [CmdletBinding()]
   param(
@@ -48,6 +79,9 @@ function Invoke-ApCli {
     return $(if ($Command -eq 'help') { 0 } else { 1 })
   }
   if ($Command -eq 'queue') { return Invoke-ApCliQueue -Arguments $Arguments }
+  if ($Command -eq 'plan') { return Invoke-ApCliPlan -Arguments $Arguments }
+  if ($Command -eq 'scope') { return Invoke-ApCliScope -Arguments $Arguments }
+  if ($Command -eq 'sweep') { return Invoke-ApCliSweep -Arguments $Arguments }
   Write-Host "autopilot: '$Command' isn't wired up yet (arguments: $($Arguments -join ' '))"
   return 1
 }

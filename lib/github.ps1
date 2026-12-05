@@ -6,6 +6,15 @@ function Invoke-GhJson {
   Invoke-ApExternalJson -Name 'gh' -Arguments $Arguments
 }
 
+# Runs a gh call that changes something (comment, label, close). Any failure throws ApExternalError.
+function Invoke-GhAction {
+  param([Parameter(Mandatory)][string[]]$Arguments)
+  $r = Invoke-ApExternal -Name 'gh' -Arguments $Arguments
+  if ($r.ExitCode -ne 0) {
+    throw (New-ApError -Id 'ApExternalError' -Message (Protect-ApText "gh $($Arguments -join ' ') exited $($r.ExitCode): $($r.StdErr.Trim())"))
+  }
+}
+
 # Runs a gh call that may legitimately 404. Returns @{ Found; Value }; any other failure is rethrown.
 function Invoke-GhJsonOr404 {
   param([Parameter(Mandatory)][string[]]$Arguments)
@@ -109,12 +118,12 @@ function Get-GhStoryPr {
   param([string]$Repo, [int]$Issue)
   # No date filter: an old merged story PR must still count as merged.
   $search = "`"Autopilot-Story: #$Issue/`" in:body"
-  $prs = Invoke-GhJson -Arguments @('pr', 'list', '--repo', $Repo, '--state', 'all', '--search', $search, '--limit', '200', '--json', 'number,state,isDraft,headRefName,body,files')
+  $prs = Invoke-GhJson -Arguments @('pr', 'list', '--repo', $Repo, '--state', 'all', '--search', $search, '--limit', '200', '--json', 'number,state,isDraft,headRefName,body,files,createdAt')
   foreach ($p in @($prs)) {
     # The search is fuzzy: keep only PRs whose body really has the line for this issue.
     if ([string]$p.body -notmatch "(?m)^Autopilot-Story:\s*#$Issue/(\S+)") { continue }
     @{ Number = [int]$p.number; Issue = $Issue; StoryId = $Matches[1]; State = ([string]$p.state).ToLowerInvariant()
-       IsDraft = [bool]$p.isDraft; HeadRef = [string]$p.headRefName; Files = [string[]]@(@($p.files) | ForEach-Object { $_.path }) }
+       IsDraft = [bool]$p.isDraft; HeadRef = [string]$p.headRefName; CreatedAt = [string]$p.createdAt; Files = [string[]]@(@($p.files) | ForEach-Object { $_.path }) }
   }
 }
 
