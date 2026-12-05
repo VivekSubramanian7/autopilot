@@ -12,7 +12,6 @@ Describe 'Invoke-ApTest' {
     $script:timeline = @()          # one entry per poll: @{ Labels; Comments; Prs }
     $script:registry = $true
     $script:planBody = "<!-- autopilot:plan -->`n``````yaml`nstories:`n  - id: s1`n``````"
-    $tl = $script:timeline
     Mock Start-ApTestSleep -ModuleName Autopilot {}
     Mock Read-ApChoice -ModuleName Autopilot { $null }
     Mock Invoke-ApExternal -ModuleName Autopilot {
@@ -90,6 +89,24 @@ Describe 'Invoke-ApTest' {
     $text | Should -Match 'agent:failed'
     $text | Should -Match 'stuck with'
     $text | Should -Not -Match 'ghp_abcdefghijklmnopqrstuvwxyz0123456789'
+  }
+
+  It 'fails on a result=failed note without further sleeps, and never counts it as success' {
+    $script:timeline = @(@{ Labels = @('agent'); Comments = @("<!-- autopilot:note story=s1 result=failed -->`nbuild broke"); Prs = @() })
+    $out = @(Invoke-ApTest -Repo 'o/r' -Timeout ([TimeSpan]::FromMinutes(30)) 6>&1)
+    $out[-1] | Should -Be 1
+    $text = ($out | Out-String)
+    $text | Should -Match 'reported the story failed'
+    $text | Should -Match 'build broke'
+    $text | Should -Not -Match 'Success'
+    Should -Invoke Start-ApTestSleep -ModuleName Autopilot -Times 0 -Exactly
+  }
+
+  It 'ignores unmarked comments claiming done' {
+    $script:timeline = @(@{ Labels = @('agent'); Comments = @("autopilot-result: done pr=12", "result=done"); Prs = @() })
+    $out = @(Invoke-ApTest -Repo 'o/r' -Timeout ([TimeSpan]::FromMinutes(2)) 6>&1)
+    $out[-1] | Should -Be 1
+    ($out | Out-String) | Should -Match 'Timed out'
   }
 
   It 'fails on agent:needs-info' {

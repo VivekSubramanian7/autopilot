@@ -64,7 +64,7 @@ function Invoke-ApTest {
     $branch = "${prefix}issue-$n-s1"
     Write-Host "Filed $Repo#$n ($title). Waiting up to $([int]$Timeout.TotalMinutes) min for the agent."
 
-    $seen = @{}; $prNumbers = [System.Collections.Generic.List[int]]::new(); $elapsed = [TimeSpan]::Zero
+    $seen = @{}; $prNumbers = [System.Collections.Generic.List[int]]::new(); $elapsed = [TimeSpan]::Zero   # deliberately the sum of poll intervals, not wall clock, so a mocked sleep is deterministic
     $outcome = $null; $plan = $null; $comments = @()
     while ($true) {
       $issue = Get-ApTestIssueState $Repo $n
@@ -84,6 +84,7 @@ function Invoke-ApTest {
         if ($states[$k] -and -not $seen[$k]) { $seen[$k] = $true; Write-Host $text[$k] }
       }
       if ($done) { $outcome = 'done'; break }
+      if (@($comments | Where-Object { $_.IsAgentNote -and $_.NoteAttrs['result'] -eq 'failed' }).Count -gt 0) { $outcome = 'failed-note'; break }
       foreach ($l in 'agent:failed', 'agent:needs-info') {
         if ($issue.Labels -contains $l -and -not $seen[$l]) { $seen[$l] = $true; Write-Host "The issue is labelled $l."; $outcome = $l }
       }
@@ -100,7 +101,7 @@ function Invoke-ApTest {
       if ($planComment.Count) { Write-Host (Protect-ApText ([string]$planComment[0].Body)) }
     } else {
       $code = 1
-      $why = if ($outcome -eq 'timeout') { "Timed out after $([int]$Timeout.TotalMinutes) min without a done note." } else { "The agent stopped: the issue got $outcome." }
+      $why = if ($outcome -eq 'timeout') { "Timed out after $([int]$Timeout.TotalMinutes) min without a done note." } elseif ($outcome -eq 'failed-note') { 'The agent reported the story failed.' } else { "The agent stopped: the issue got $outcome." }
       Write-Host $why
       $note = @($comments | Where-Object { $_.IsAgentNote } | Select-Object -Last 1)
       if ($note.Count) { Write-Host 'Last handoff note:'; Write-Host (Protect-ApText ([string]$note[0].Body)) }

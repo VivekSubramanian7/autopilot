@@ -1,5 +1,5 @@
 #Requires -Version 7.4
-# Step 10: offer a dry run. `autopilot test` is built later (Task 19); until then this prints the command.
+# Step 10: offer a dry run. `autopilot test` (Invoke-ApTest) runs it when it is loaded; otherwise this prints the command.
 function New-ApStepTestOffer {
   [CmdletBinding()]
   [OutputType([hashtable])]
