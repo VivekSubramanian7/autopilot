@@ -1,5 +1,5 @@
 #Requires -Version 7.4
-# Config: defaults, loading, the per-repo view, and offline validation (online checks live in Task 10).
+# Config: defaults, loading, the per-repo view, and offline and online (gh) validation.
 
 # Raise only after spike item M3 confirms parallel sub-agents (pre-flight F5, F7).
 $ApMaxParallelLanes = 1   # spike: M3
@@ -518,6 +518,84 @@ function Test-ApConfig {
           }
         }
       }
+    }
+  }
+  $issues.ToArray()
+}
+
+# ---- online validation (gh) ----
+
+# One gh call, classified: Ok, NotFound (a 404 for this item), or Failed (anything that means "cannot check").
+function Invoke-CfgGh {
+  param([string[]]$Arguments)
+  $r = Invoke-ApExternal -Name 'gh' -Arguments $Arguments
+  $detail = "$($r.StdErr)$($r.StdOut)".Trim()
+  if ($r.ExitCode -eq 0) { return @{ State = 'Ok'; Out = $r.StdOut } }
+  if ($detail -match 'HTTP 404|Could not resolve to a Repository|Not Found') { return @{ State = 'NotFound'; Out = '' } }
+  @{ State = 'Failed'; Out = ''; Message = (Protect-ApText "gh $($Arguments -join ' ') exited $($r.ExitCode): $($r.StdErr.Trim())") }
+}
+
+function Test-ApConfigOnline {
+  [CmdletBinding()]
+  param([Parameter(Mandatory)][System.Collections.IDictionary]$Config)
+  $issues = [System.Collections.Generic.List[object]]::new()
+  $failed = $false
+  # Runs one check; returns $null after recording the single `github` error when gh cannot answer.
+  $ask = {
+    param([string[]]$GhArgs)
+    $res = Invoke-CfgGh $GhArgs
+    if ($res.State -eq 'Failed') {
+      Add-CfgIssue $issues 'error' 'github' "Cannot check the config against GitHub: $($res.Message)"
+      Set-Variable -Name failed -Scope 1 -Value $true
+    }
+    $res
+  }
+
+  $repos = @($Config['repos'])
+  for ($i = 0; $i -lt $repos.Count -and -not $failed; $i++) {
+    $r = $repos[$i]
+    if ($r -isnot [System.Collections.IDictionary] -or $r['name'] -isnot [string] -or $r['name'] -cnotmatch '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$') { continue }
+    $name = $r['name']
+    $view = & $ask @('repo', 'view', $name, '--json', 'isPrivate')
+    if ($failed) { break }
+    if ($view.State -eq 'NotFound') {
+      Add-CfgIssue $issues 'error' "repos[$i]" "Repo '$name' was not found or cannot be read with this GitHub login."
+      continue
+    }
+    $effective = Get-ApRepoConfig -Config $Config -Repo $name
+    $info = $view.Out | ConvertFrom-Json
+    if ($info.isPrivate -eq $false) {
+      if ($effective['allow_public'] -eq $true) {
+        Add-CfgIssue $issues 'warning' "repos[$i]" "Repo '$name' is public. allow_public is on, so autopilot will work on it."
+      } else {
+        Add-CfgIssue $issues 'error' "repos[$i]" "Repo '$name' is public. Set allow_public: true to use it."
+      }
+    }
+    $branches = if ($effective['pr_scope'] -is [System.Collections.IDictionary]) { @($effective['pr_scope']['base_branches']) } else { @() }
+    foreach ($b in $branches) {
+      if ($b -isnot [string] -or [string]::IsNullOrWhiteSpace($b)) { continue }
+      $res = & $ask @('api', "repos/$name/branches/$([uri]::EscapeDataString($b))")
+      if ($failed) { break }
+      if ($res.State -eq 'NotFound') {
+        Add-CfgIssue $issues 'error' 'pr_scope.base_branches' "Base branch '$b' does not exist in $name."
+      }
+    }
+  }
+
+  $seen = @{}
+  foreach ($login in @($Config['reviewers'])) {
+    if ($failed) { break }
+    if ($login -isnot [string] -or [string]::IsNullOrWhiteSpace($login) -or $seen.ContainsKey($login.ToLowerInvariant())) { continue }
+    $seen[$login.ToLowerInvariant()] = $true
+    $parts = $login.Split('/')
+    if ($parts.Count -eq 2 -and $parts[0] -and $parts[1]) {
+      $res = & $ask @('api', "orgs/$([uri]::EscapeDataString($parts[0]))/teams/$([uri]::EscapeDataString($parts[1]))")
+    } elseif ($parts.Count -eq 1) {
+      $res = & $ask @('api', "users/$([uri]::EscapeDataString($login))")
+    } else { continue }
+    if ($failed) { break }
+    if ($res.State -eq 'NotFound') {
+      Add-CfgIssue $issues 'warning' 'reviewers' "Reviewer '$login' was not found on GitHub."
     }
   }
   $issues.ToArray()
