@@ -27,6 +27,16 @@ Describe 'Invoke-ApExternalStreaming' {
     $script:seen.Count | Should -Be 1
     $script:seen[0] | Should -Be ([int](Get-Content -LiteralPath $script:log | Select-Object -First 1))
   }
+  It 'fix round 1: -OnExited runs once when the child exits; once it reaps a leftover holding the pipes, the child''s exit code comes back' -Skip:($IsWindows) {
+    $script:calls = 0
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    $r = Invoke-ApExternalStreaming -Name 'sh' -Arguments @('-c', 'sleep 30 & echo $!; exit 3') -Timeout ([timespan]::FromSeconds(20)) -LogPath $script:log `
+      -OnExited { $script:calls++; & /bin/kill ([int](Get-Content -LiteralPath $script:log | Select-Object -First 1)) } 6>$null
+    $sw.Elapsed.TotalSeconds | Should -BeLessThan 10
+    $script:calls | Should -Be 1
+    $r.ExitCode | Should -Be 3
+    $r.TimedOut | Should -BeFalse
+  }
   It 'kills the process on timeout and returns 124' {
     $sw = [Diagnostics.Stopwatch]::StartNew()
     $r = Invoke-ApExternalStreaming -Name 'pwsh' -Arguments @('-NoProfile', '-Command', 'Start-Sleep 5') `

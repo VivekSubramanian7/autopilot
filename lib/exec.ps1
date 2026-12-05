@@ -94,6 +94,9 @@ function Invoke-ApInteractive {
 # kills the whole process tree and returns ExitCode 124. With -TailLines nothing is printed live; the last TailLines lines are
 # printed at the end. Single-threaded: it polls the two line readers, so no event handlers run outside the runspace.
 # -OnStarted runs once, right after the start, with the process id (Task 14A: the caller kills the process group later).
+# -OnExited runs once, as soon as the direct child has exited, while a leftover background process may still hold the pipes.
+# It is the caller's chance to kill such leftovers; the pipes then reach EOF and the child's own exit code is returned. Without
+# -OnExited, leftovers holding the pipes keep the read going until the deadline (exit 124), as before.
 function Invoke-ApExternalStreaming {
   [CmdletBinding()]
   param(
@@ -104,7 +107,8 @@ function Invoke-ApExternalStreaming {
     [Parameter(Mandatory)][timespan]$Timeout,
     [Parameter(Mandatory)][string]$LogPath,
     [int]$TailLines,
-    [scriptblock]$OnStarted
+    [scriptblock]$OnStarted,
+    [scriptblock]$OnExited
   )
   $logDir = Split-Path -Parent ([IO.Path]::GetFullPath($LogPath))
   if ($logDir) { [void](New-Item -ItemType Directory -Path $logDir -Force) }
@@ -133,6 +137,7 @@ function Invoke-ApExternalStreaming {
       } else { Write-Host $line }
     }
     $drainUntil = $null
+    $exitedSeen = $false
     $kill = { try { $p.Kill($true) } catch { $null } }   # it may have exited just now
     while ($open[0] -or $open[1]) {
       $live = @(0, 1 | Where-Object { $open[$_] } | ForEach-Object { $pending[$_] })
@@ -143,6 +148,10 @@ function Invoke-ApExternalStreaming {
         if ($null -eq $line) { $open[$i] = $false; continue }
         & $handle $line
         $pending[$i] = $readers[$i].ReadLineAsync()
+      }
+      if ($OnExited -and -not $exitedSeen -and -not $timedOut -and $p.HasExited) {
+        $exitedSeen = $true
+        & $OnExited
       }
       # The deadline holds whether or not the direct child has exited: a grandchild may keep the pipes open.
       # A child that exited 0 while a grandchild held the pipes past the deadline counts as timed out (124).

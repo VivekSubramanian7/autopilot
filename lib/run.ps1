@@ -63,13 +63,15 @@ function Invoke-ApRun {
   $prompt = [IO.File]::ReadAllText($promptPath)
   $log = Join-Path $paths.Logs "$($stamp.ToString('yyyyMMdd-HHmmss', [cultureinfo]::InvariantCulture)).log"
   # The prompt is one argument element; nothing here goes through a shell. The wrapper makes claude lead its own process
-  # group, so whatever it leaves running in the background is killed with the group when the run ends.
+  # group, so whatever it leaves running in the background is killed with the group as soon as claude exits (OnExited: a
+  # leftover holding the pipes would otherwise keep the read going until the timeout and turn a success into 124).
   $command = [string[]](@(Get-ApProcessGroupWrapper) + @('claude', '-p', $prompt, '--model', [string]$config['models']['run_lead']) + $ApClaudeHeadlessArgs)
   $timeout = (ConvertFrom-ApDuration ([string]$config['run']['max_duration'])) + [TimeSpan]::FromMinutes(30)
-  $started = @{ Id = 0 }
+  $started = @{ Id = 0; Reaped = $false }
   try {
     $result = Invoke-ApExternalStreaming -Name $command[0] -Arguments @($command | Select-Object -Skip 1) -WorkingDirectory ([string]$config['workspace']) `
-      -Environment $authEnv -Timeout $timeout -LogPath $log -OnStarted { param($ProcessId) $started.Id = $ProcessId }.GetNewClosure()
+      -Environment $authEnv -Timeout $timeout -LogPath $log -OnStarted { param($ProcessId) $started.Id = $ProcessId }.GetNewClosure() `
+      -OnExited { if ($started.Id -gt 1) { Stop-ApProcessGroup -Id $started.Id; $started.Reaped = $true } }
     $code = [int]$result.ExitCode
     $timedOut = [bool]$result.TimedOut
   } catch {
@@ -77,7 +79,7 @@ function Invoke-ApRun {
     $code = 1
     $timedOut = $false
   } finally {
-    if ($started.Id -gt 1) { Stop-ApProcessGroup -Id $started.Id }
+    if ($started.Id -gt 1 -and -not $started.Reaped) { Stop-ApProcessGroup -Id $started.Id }   # backstop: timeout, or an exception before OnExited
   }
 
   $atText = $Now.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ', [cultureinfo]::InvariantCulture)

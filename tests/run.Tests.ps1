@@ -25,6 +25,7 @@ BeforeAll {
     Mock Stop-ApProcessGroup -ModuleName Autopilot -MockWith { }
     Mock Invoke-ApExternalStreaming -ModuleName Autopilot -MockWith {
       if ($OnStarted) { & $OnStarted 4242 }
+      if ($OnExited -and -not $script:timedOut) { & $OnExited }
       @{ ExitCode = $script:code; TimedOut = $script:timedOut }
     }
   }
@@ -273,7 +274,7 @@ Describe 'Get-ApClaudeAuthEnv' -Skip:(-not $IsMacOS) {
 
 Describe 'process group adapter' -Skip:(-not $IsMacOS) {
   It 'the wrapper makes the command lead its own process group (spike M1)' {
-    Get-ApProcessGroupWrapper | Should -Be @('/usr/bin/perl', '-e', 'setpgrp(0,0); exec @ARGV or die', '--')
+    Get-ApProcessGroupWrapper | Should -Be @('/usr/bin/perl', '-e', 'setpgrp(0,0) or die "setpgrp: $!"; exec { $ARGV[0] } @ARGV or die "exec: $!"', '--')
   }
   It 'Stop-ApProcessGroup sends TERM to the group, then KILL if it is still there after the wait' {
     $script:alive = $true
@@ -289,6 +290,29 @@ Describe 'process group adapter' -Skip:(-not $IsMacOS) {
     Mock Invoke-ApExternal -ModuleName Autopilot -MockWith { [pscustomobject]@{ ExitCode = 1; StdOut = ''; StdErr = 'kill: -4242: No such process' } }
     { Stop-ApProcessGroup -Id 4242 -Grace ([timespan]::FromMilliseconds(300)) } | Should -Not -Throw
     Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 0 -Exactly -ParameterFilter { ($Arguments -join ' ') -ceq '-s KILL -- -4242' }
+  }
+  It 'fix round 1: a leftover holding the pipes is reaped when claude exits, so success stays exit 0 (real processes)' {
+    $log = Join-Path $TestDrive "pg-$([guid]::NewGuid().ToString('N')).log"
+    $script:pg = @{ Id = 0 }
+    $cmd = @(Get-ApProcessGroupWrapper) + @('sh', '-c', 'sleep 30 & echo $!; echo hi')   # the sleep inherits stdout
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    $r = Invoke-ApExternalStreaming -Name $cmd[0] -Arguments @($cmd | Select-Object -Skip 1) -Timeout ([timespan]::FromSeconds(20)) -LogPath $log `
+      -OnStarted { param($ProcessId) $script:pg.Id = $ProcessId } -OnExited { Stop-ApProcessGroup -Id $script:pg.Id } 6>$null
+    $sw.Elapsed.TotalSeconds | Should -BeLessThan 10
+    $r.ExitCode | Should -Be 0
+    $r.TimedOut | Should -BeFalse
+    $lines = @(Get-Content -LiteralPath $log)
+    $lines | Should -Contain 'hi'
+    $sleepPid = [int]$lines[0]
+    $gone = $false
+    foreach ($i in 1..30) { & /bin/kill -0 $sleepPid 2>$null; if ($LASTEXITCODE -ne 0) { $gone = $true; break }; Start-Sleep -Milliseconds 100 }
+    $gone | Should -BeTrue
+  }
+  It 'the wrapper fails loudly when the command does not exist' {
+    $cmd = @(Get-ApProcessGroupWrapper) + @('/nonexistent/claude-xyz', 'x')
+    $r = Invoke-ApExternal -Name $cmd[0] -Arguments @($cmd | Select-Object -Skip 1)
+    $r.ExitCode | Should -Not -Be 0
+    $r.StdErr | Should -Match 'exec: No such file or directory'
   }
   It 'reaps a background process the child left behind (real processes)' {
     $log = Join-Path $TestDrive "pg-$([guid]::NewGuid().ToString('N')).log"

@@ -304,7 +304,7 @@ function Get-ApProcessGroupWrapper {
   [CmdletBinding()]
   [OutputType([string[]])]
   param()
-  [string[]]@('/usr/bin/perl', '-e', 'setpgrp(0,0); exec @ARGV or die', '--')   # spike: M1
+  [string[]]@('/usr/bin/perl', '-e', 'setpgrp(0,0) or die "setpgrp: $!"; exec { $ARGV[0] } @ARGV or die "exec: $!"', '--')   # spike: M1
 }
 
 # Sends TERM to process group Id, waits up to Grace for it to go, then sends KILL. A group that is already gone is fine.
