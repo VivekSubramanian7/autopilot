@@ -1,0 +1,16 @@
+# spike: M8 (hand-written in the documented pmset -g format; replace with a real recording from Task 0)
+System-wide power settings:
+Currently in use:
+ standby              1
+ Sleep On Power Button 1
+ hibernatefile        /var/vm/sleepimage
+ powernap             0
+ networkoversleep     0
+ disksleep            10
+ sleep                10
+ hibernatemode        3
+ ttyskeepawake        1
+ displaysleep         10
+ tcpkeepalive         1
+ lowpowermode         0
+ autorestart          0

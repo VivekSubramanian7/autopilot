@@ -1,0 +1,6 @@
+# spike: M8 (hand-written in the documented colima status format; replace with a real recording from Task 0)
+INFO[0000] colima is running using macOS Virtualization.Framework
+INFO[0000] arch: aarch64
+INFO[0000] runtime: docker
+INFO[0000] mountType: virtiofs
+INFO[0000] socket: unix:///Users/agent/.colima/default/docker.sock

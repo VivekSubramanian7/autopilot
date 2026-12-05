@@ -1,0 +1,2 @@
+# spike: M8 (hand-written in the documented colima status format; replace with a real recording from Task 0)
+time="2026-12-03T10:00:00+01:00" level=fatal msg="colima is not running"

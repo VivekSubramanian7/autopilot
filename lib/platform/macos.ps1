@@ -327,3 +327,105 @@ function Stop-ApProcessGroup {
   } while ([DateTime]::UtcNow -lt $until)
   & $send 'KILL'
 }
+
+# ---- host adapter (Task 15A): agent user, Colima, always-on, editor ----
+
+$ApColimaLabel = 'dev.autopilot.colima'
+
+function Test-ApAgentUser {
+  [CmdletBinding()]
+  param([string]$Name = 'agent')
+  $exists = (Invoke-ApExternal -Name 'dscl' -Arguments @('.', '-read', "/Users/$Name")).ExitCode -eq 0
+  $admin = (Invoke-ApExternal -Name 'dseditgroup' -Arguments @('-o', 'checkmember', '-m', $Name, 'admin')).ExitCode -eq 0
+  $who = Invoke-ApExternal -Name 'id' -Arguments @('-un')
+  @{ Exists = $exists; IsAdmin = $admin; IsCurrent = ($who.ExitCode -eq 0 -and $who.StdOut.Trim() -ceq $Name) }
+}
+
+# True when the current user has a GUI login session (setup and doctor run as the agent user).
+function Test-ApLoginSession {
+  [CmdletBinding()]
+  [OutputType([bool])]
+  param()
+  (Invoke-MacLaunchctl @('print', "gui/$(Get-MacUid)")).ExitCode -eq 0
+}
+
+function Get-ApColimaPlistText {
+  [CmdletBinding()]
+  [OutputType([string])]
+  param([Parameter(Mandatory)][string]$Workspace, [string]$ColimaPath)
+  if (-not $ColimaPath) {
+    $r = try { Invoke-ApExternal -Name 'brew' -Arguments @('--prefix') } catch { $null }
+    if (-not $r -or $r.ExitCode -ne 0 -or -not $r.StdOut.Trim()) {
+      throw (New-ApError -Id 'ApExternalError' -Message 'Homebrew is not installed (brew --prefix failed); install it from https://brew.sh first.')
+    }
+    $ColimaPath = Join-Path $r.StdOut.Trim() 'bin/colima'
+  }
+  $logs = (Get-ApPaths).Logs
+  # `colima start -f` stays in the foreground, so launchd keeps the job (and the VM) alive. virtiofs needs --vm-type vz.
+  ConvertTo-ApLaunchdPlist -Label $ApColimaLabel `
+    -ProgramArguments @($ColimaPath, 'start', '-f', '--vm-type', 'vz', '--cpu', '4', '--memory', '8', '--mount-type', 'virtiofs', '--mount', "${Workspace}:w") `
+    -StdOut ([IO.Path]::GetFullPath((Join-Path $logs 'colima.out'))) -StdErr ([IO.Path]::GetFullPath((Join-Path $logs 'colima.err'))) `
+    -Environment @{ PATH = $ApMacJobPath.Replace('{home}', (Get-MacHomeDir)) } -RunAtLoad -KeepAlive
+}
+
+function Test-ApDockerHost {
+  [CmdletBinding()]
+  param()
+  $autoStart = ((Get-MacLaunchctlPrint $ApColimaLabel).ExitCode -eq 0)
+  $c = Invoke-ApExternal -Name 'colima' -Arguments @('status')
+  if ($c.ExitCode -ne 0) {
+    return @{ Ok = $false; AutoStart = $autoStart; Detail = (Protect-ApText "colima status exited $($c.ExitCode): $("$($c.StdErr)$($c.StdOut)".Trim())") }
+  }
+  $d = Invoke-ApExternal -Name 'docker' -Arguments @('info', '--format', '{{.ServerVersion}}') -Environment (Get-ApDockerContext).Env
+  if ($d.ExitCode -ne 0) {
+    return @{ Ok = $false; AutoStart = $autoStart; Detail = (Protect-ApText "docker info exited $($d.ExitCode): $($d.StdErr.Trim())") }
+  }
+  @{ Ok = $true; AutoStart = $autoStart; Detail = '' }
+}
+
+function Start-ApDockerHost {
+  [CmdletBinding()]
+  param([Parameter(Mandatory)][string]$Workspace)
+  [void](New-Item -ItemType Directory -Path $Workspace -Force)   # Colima cannot mount a folder that does not exist
+  $path = Join-Path (Get-ApLaunchAgentsDir) "$ApColimaLabel.plist"
+  $text = Get-ApColimaPlistText -Workspace $Workspace
+  $current = if (Test-Path -LiteralPath $path -PathType Leaf) { [IO.File]::ReadAllText($path) } else { $null }
+  if ($current -cne $text) { Write-ApFileAtomic -Path $path -Text $text }
+  Invoke-ApLaunchdReload -Label $ApColimaLabel -PlistPath $path
+  for ($i = 0; $i -lt 60; $i++) {
+    if ((Test-ApDockerHost).Ok) { return }
+    Start-Sleep -Seconds 5
+  }
+  $s = Invoke-ApExternal -Name 'colima' -Arguments @('status')
+  throw (New-ApError -Id 'ApExternalError' -Message (Protect-ApText "The Docker host did not come up within 5 minutes. colima status: $("$($s.StdErr)$($s.StdOut)".Trim())"))
+}
+
+function Get-ApAlwaysOnStatus {
+  [CmdletBinding()]
+  param()
+  $pm = Invoke-ApExternal -Name 'pmset' -Arguments @('-g')
+  $sleepNever = ($pm.ExitCode -eq 0 -and $pm.StdOut -match '(?m)^\s*sleep\s+0\b')
+  $autoRestart = ($pm.ExitCode -eq 0 -and $pm.StdOut -match '(?m)^\s*autorestart\s+1\b')
+  $fus = Invoke-ApExternal -Name 'defaults' -Arguments @('read', '/Library/Preferences/.GlobalPreferences', 'MultipleSessionEnabled')
+  @{
+    SleepNever = $sleepNever; AutoRestart = $autoRestart
+    FastUserSwitching = ($fus.ExitCode -eq 0 -and $fus.StdOut.Trim() -eq '1')
+    AdminCommand = 'sudo pmset -a sleep 0 disksleep 0 autorestart 1 && sudo defaults write /Library/Preferences/.GlobalPreferences MultipleSessionEnabled -bool true'
+    GuideText = @(
+      'To keep the agent logged in: use fast user switching. Switch back to your own account from the menu bar (or the login window) without logging the agent user out.'
+      'To come back after a restart: System Settings > Users & Groups > Automatic login, choose the agent user. This is not possible while FileVault is on.'
+    ) -join "`n"
+  }
+}
+
+function Invoke-ApEditFile {
+  [CmdletBinding()]
+  param([Parameter(Mandatory)][string]$Path)
+  if ($env:EDITOR) {
+    $parts = @($env:EDITOR -split '\s+' | Where-Object { $_ })
+    [void](Invoke-ApInteractive -Name $parts[0] -Arguments (@($parts | Select-Object -Skip 1) + $Path))
+    return
+  }
+  Write-Host 'Save, then quit TextEdit (⌘Q) to continue.'
+  [void](Invoke-ApExternal -Name 'open' -Arguments @('-W', '-n', '-e', $Path))
+}

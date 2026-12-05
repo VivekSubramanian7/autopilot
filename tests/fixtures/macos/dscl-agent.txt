@@ -1,0 +1,8 @@
+# spike: M8 (hand-written in the documented dscl . -read format; replace with a real recording from Task 0)
+NFSHomeDirectory: /Users/agent
+PrimaryGroupID: 20
+RealName:
+ Agent
+RecordName: agent
+UniqueID: 502
+UserShell: /bin/zsh

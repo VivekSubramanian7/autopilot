@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+	<dict>
+		<key>Label</key>
+		<string>dev.autopilot.colima</string>
+		<key>ProgramArguments</key>
+		<array>
+			<string>/opt/homebrew/bin/colima</string>
+			<string>start</string>
+			<string>-f</string>
+			<string>--vm-type</string>
+			<string>vz</string>
+			<string>--cpu</string>
+			<string>4</string>
+			<string>--memory</string>
+			<string>8</string>
+			<string>--mount-type</string>
+			<string>virtiofs</string>
+			<string>--mount</string>
+			<string>/Users/agent/agent/repos:w</string>
+		</array>
+		<key>EnvironmentVariables</key>
+		<dict>
+			<key>PATH</key>
+			<string>/usr/local/bin:/opt/homebrew/bin:/Users/agent/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+		</dict>
+		<key>RunAtLoad</key>
+		<true />
+		<key>KeepAlive</key>
+		<true />
+		<key>StandardOutPath</key>
+		<string>/Users/agent/.autopilot/logs/colima.out</string>
+		<key>StandardErrorPath</key>
+		<string>/Users/agent/.autopilot/logs/colima.err</string>
+	</dict>
+</plist>
