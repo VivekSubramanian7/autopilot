@@ -1,0 +1,4 @@
+#!/bin/zsh
+# Stub for sudo: records its arguments, never runs anything.
+[[ -n "${STUB_SUDO_LOG:-}" ]] && print -r -- "$*" >> "$STUB_SUDO_LOG"
+exit 0

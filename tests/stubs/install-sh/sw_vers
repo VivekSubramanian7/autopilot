@@ -1,0 +1,3 @@
+#!/bin/zsh
+# Stub for sw_vers -productVersion.
+print -r -- "${STUB_MACOS:-14.5}"

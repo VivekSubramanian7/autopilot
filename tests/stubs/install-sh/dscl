@@ -1,0 +1,3 @@
+#!/bin/zsh
+# Stub for dscl . -read /Users/agent: succeeds only when STUB_USER_EXISTS=1.
+[[ "${STUB_USER_EXISTS:-}" == 1 ]] || exit 1

@@ -1,0 +1,7 @@
+#!/bin/zsh
+# Stub for id: -Gn prints STUB_GROUPS, -un prints STUB_USER.
+case "${1:-}" in
+  -Gn) print -r -- "${STUB_GROUPS:-staff admin}" ;;
+  -un) print -r -- "${STUB_USER:-owner}" ;;
+  *) exit 1 ;;
+esac

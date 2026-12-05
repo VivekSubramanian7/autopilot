@@ -1,0 +1,3 @@
+#!/bin/zsh
+# Stub for uname -m.
+print -r -- "${STUB_ARCH:-arm64}"

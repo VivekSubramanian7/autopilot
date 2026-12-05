@@ -1,0 +1,3 @@
+#!/bin/zsh
+# Stub for curl: prints a canned commit SHA for the GitHub API call; downloads nothing.
+print -r -- 0123456789abcdef0123456789abcdef01234567
