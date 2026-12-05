@@ -52,7 +52,7 @@ function Get-WtBranchBase([string]$Clone, [string]$Branch, [string]$Default, [sw
 function Remove-WtReplaceRefs([string]$Clone) {
   $r = Invoke-WtGit ((Get-ApCloneGit $Clone) + @('for-each-ref', '--format=%(refname)', 'refs/replace/'))
   foreach ($ref in @(([string]$r.StdOut) -split "`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ })) {
-    [void](Invoke-WtGit ((Get-ApCloneGit $Clone) + @('update-ref', '-d', $ref)))
+    [void](Invoke-WtGit ((Get-ApCloneGit $Clone) + @('update-ref', '--no-deref', '-d', $ref)))
     Write-Warning (Protect-ApText "autopilot worktree: removed the replace ref $ref from $Clone (replace refs are never honoured).")
   }
 }
