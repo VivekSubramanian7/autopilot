@@ -45,14 +45,29 @@ Describe 'Invoke-ApScopeCommand' {
       ($Arguments -join ' ') -match [regex]::Escape('<!-- autopilot:note story=s1 widen=src/b.ts -->')
     }
   }
-  It 'sends the PR back to draft, labels the issue and exits 4 on a clash' {
+  It 'labels the issue, notes the issue, then sends the PR back to draft and exits 4 on a clash' {
     $script:prs[0].Files = @(@{ Path = 'src/a.ts' }, @{ Path = 'src/c.ts' })
     (Run-Scope).Code | Should -Be 4
-    Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 1 -Exactly -ParameterFilter { ($Arguments -join ' ') -eq 'pr ready --undo 7 --repo o/r' }
     Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 1 -Exactly -ParameterFilter { ($Arguments -join ' ') -eq 'issue edit 1 --repo o/r --add-label agent:replan' }
     Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 1 -Exactly -ParameterFilter {
-      $Arguments[1] -eq 'comment' -and ($Arguments -join ' ') -match 'clash=2/s1'
+      $Arguments[0] -eq 'issue' -and $Arguments[1] -eq 'comment' -and $Arguments[2] -eq '1' -and
+      $Arguments[-1] -match '^<!-- autopilot:note story=s1 clash=2/s1 -->'
     }
+    Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 1 -Exactly -ParameterFilter { ($Arguments -join ' ') -eq 'pr ready --undo 7 --repo o/r' }
+  }
+  It 'leaves the PR ready when labelling the issue fails' {
+    $script:prs[0].Files = @(@{ Path = 'src/a.ts' }, @{ Path = 'src/c.ts' })
+    Mock Invoke-ApExternal { [pscustomobject]@{ ExitCode = 1; StdOut = ''; StdErr = 'boom' } } -ModuleName Autopilot -ParameterFilter { $Arguments -contains '--add-label' }
+    (Run-Scope).Code | Should -Be 2
+    Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 0 -ParameterFilter { $Arguments[1] -eq 'ready' }
+  }
+  It 'is safe to re-run: no second note, no ready --undo on a PR that is already a draft' {
+    $script:prs[0].Files = @(@{ Path = 'src/a.ts' }, @{ Path = 'src/c.ts' })
+    $script:prs[0].IsDraft = $true
+    $script:issues[0].Comments += @(@{ Body = '<!-- autopilot:note story=s1 clash=2/s1 -->'; CreatedAt = '2026-12-02T00:00:00Z'; NoteAttrs = @{ story = 's1'; clash = '2/s1' } })
+    (Run-Scope).Code | Should -Be 4
+    Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 1 -Exactly
+    Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 1 -Exactly -ParameterFilter { $Arguments -contains '--add-label' }
   }
   It 'is wired into the CLI' {
     @(Invoke-ApCli -Command scope -Arguments @('--repo', 'o/r', '--pr', '7') 6>$null)[-1] | Should -Be 0

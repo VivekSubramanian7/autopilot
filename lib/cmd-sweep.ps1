@@ -22,7 +22,8 @@ function Get-ApStalePrReason($Issue, $Plan, $StoryPr) {
   $null
 }
 
-function Invoke-ApSweepRepo($Config, [string]$Repo, [DateTimeOffset]$Now) {
+# Each issue and each PR is acted on in its own try/catch: a failed gh call is added to $Failures and the sweep goes on.
+function Invoke-ApSweepRepo($Config, [string]$Repo, [DateTimeOffset]$Now, [System.Collections.Generic.List[string]]$Failures) {
   $rc = Get-ApRepoConfig -Config $Config -Repo $Repo
   $snap = Get-ApCommandSnapshot $Config $Repo $Now
   $registry = Read-ApRegistry -Text $snap.RegistryText
@@ -40,19 +41,23 @@ function Invoke-ApSweepRepo($Config, [string]$Repo, [DateTimeOffset]$Now) {
       })
     if ($mergedPrs.Count -eq @($plan.Stories).Count) {
       $list = ($mergedPrs | ForEach-Object { "#$($_.Number)" }) -join ', '
-      Invoke-GhAction -Arguments @('issue', 'comment', "$($issue.Number)", '--repo', $Repo, '--body', "All stories merged: $list")
-      Invoke-GhAction -Arguments @('issue', 'edit', "$($issue.Number)", '--repo', $Repo, '--remove-label', 'agent:planned')
-      Invoke-GhAction -Arguments @('issue', 'close', "$($issue.Number)", '--repo', $Repo)
-      Write-Host "Closed $Repo#$($issue.Number): all stories merged ($list)."
+      try {
+        # Close first (with the comment): if the label edit then fails, the issue is closed and nothing is orphaned.
+        Invoke-GhAction -Arguments @('issue', 'close', "$($issue.Number)", '--repo', $Repo, '--comment', "<!-- autopilot:note -->`nAll stories merged: $list")
+        Write-Host "Closed $Repo#$($issue.Number): all stories merged ($list)."
+        Invoke-GhAction -Arguments @('issue', 'edit', "$($issue.Number)", '--repo', $Repo, '--remove-label', 'agent:planned')
+      } catch { $Failures.Add((Protect-ApText "$Repo#$($issue.Number): $($_.Exception.Message)")) }
       continue
     }
 
     foreach ($pr in @($prs | Where-Object { $_.State -eq 'open' -and $_.IsDraft })) {
-      $reason = Get-ApStalePrReason $issue $plan $pr
-      if (-not $reason) { continue }
-      Invoke-GhAction -Arguments @('pr', 'close', "$($pr.Number)", '--repo', $Repo, '--comment',
-        "<!-- autopilot:note story=$($pr.StoryId) result=replanned -->`nClosing this draft PR: $reason, so its lane is free for the re-planned work.")
-      Write-Host "Closed draft PR $Repo#$($pr.Number): $reason."
+      try {
+        $reason = Get-ApStalePrReason $issue $plan $pr
+        if (-not $reason) { continue }
+        Invoke-GhAction -Arguments @('pr', 'close', "$($pr.Number)", '--repo', $Repo, '--comment',
+          "<!-- autopilot:note story=$($pr.StoryId) result=replanned -->`nClosing this draft PR: $reason, so its lane is free for the re-planned work.")
+        Write-Host "Closed draft PR $Repo#$($pr.Number): $reason."
+      } catch { $Failures.Add((Protect-ApText "$Repo PR #$($pr.Number): $($_.Exception.Message)")) }
     }
   }
 }
@@ -61,13 +66,15 @@ function Invoke-ApSweepCommand {
   [CmdletBinding()]
   [OutputType([int])]
   param([string]$Repo, [DateTimeOffset]$Now = [DateTimeOffset]::UtcNow)
+  $failures = [System.Collections.Generic.List[string]]::new()
   try {
     $config = Read-ApCommandConfig
     $repos = if ($Repo) { @($Repo) } else { @(@($config['repos']) | ForEach-Object { [string]$_['name'] }) }
-    foreach ($r in $repos) { Invoke-ApSweepRepo $config $r $Now }
-  } catch {
-    Write-Error -Message (Protect-ApText "autopilot sweep: $($_.Exception.Message)") -ErrorAction Continue
-    return 2
-  }
+    foreach ($r in $repos) {
+      try { Invoke-ApSweepRepo $config $r $Now $failures } catch { $failures.Add((Protect-ApText "${r}: $($_.Exception.Message)")) }
+    }
+  } catch { $failures.Add((Protect-ApText $_.Exception.Message)) }
+  foreach ($f in $failures) { Write-Error -Message "autopilot sweep: $f" -ErrorAction Continue }
+  if ($failures.Count) { return 2 }
   0
 }

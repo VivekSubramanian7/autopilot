@@ -44,10 +44,15 @@ function Invoke-ApScopeCommand {
       'clash' {
         $other = $scope.ClashWith[0]
         $ref = "$($other.Issue)/$($other.StoryId)"
-        Invoke-GhAction -Arguments @('pr', 'ready', '--undo', "$Pr", '--repo', $Repo)
+        # Order matters: the issue must carry agent:replan and the note before the PR leaves ready, or a failure here
+        # would leave a draft holding its lane with nobody re-planning. Every step is safe to repeat.
         Invoke-GhAction -Arguments @('issue', 'edit', "$issueNumber", '--repo', $Repo, '--add-label', 'agent:replan')
-        Invoke-GhAction -Arguments @('pr', 'comment', "$Pr", '--repo', $Repo, '--body',
-          "<!-- autopilot:note story=$storyId clash=$ref -->`nThis PR changes files that story #$ref is working on: $($scope.Outside -join ', '). It is back to draft and the issue is marked agent:replan so the planner re-plans.")
+        $noted = @(@($issue.Comments) | Where-Object { $_.NoteAttrs -is [System.Collections.IDictionary] -and $_.NoteAttrs['story'] -ceq $storyId -and $_.NoteAttrs['clash'] -ceq $ref })
+        if (-not $noted) {
+          Invoke-GhAction -Arguments @('issue', 'comment', "$issueNumber", '--repo', $Repo, '--body',
+            "<!-- autopilot:note story=$storyId clash=$ref -->`nPR #$Pr for story $storyId changes files that story #$ref is working on: $($scope.Outside -join ', '). The PR is back to draft; please re-plan.")
+        }
+        if (-not $pull.IsDraft) { Invoke-GhAction -Arguments @('pr', 'ready', '--undo', "$Pr", '--repo', $Repo) }
         Write-Error -Message "autopilot scope: PR #$Pr clashes with #$ref." -ErrorAction Continue
         return 4
       }

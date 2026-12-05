@@ -29,9 +29,27 @@ Describe 'Invoke-ApSweepCommand' {
   It 'comments, unlabels and closes an issue whose stories are all merged' {
     Set-Snap @(Issue 5 @(Plan-Comment $script:two '2026-12-01T00:05:00Z')) @((Spr 11 5 's1' 'merged'), (Spr 12 5 's2' 'merged'))
     @(Invoke-ApSweepCommand -Repo 'o/r' 6>$null)[-1] | Should -Be 0
-    Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 1 -Exactly -ParameterFilter { $Arguments[1] -eq 'comment' -and $Arguments[2] -eq '5' -and $Arguments -contains 'All stories merged: #11, #12' }
+    Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 1 -Exactly -ParameterFilter {
+      $Arguments[1] -eq 'close' -and $Arguments[2] -eq '5' -and $Arguments -contains '--comment' -and
+      $Arguments[-1] -match '^<!-- autopilot:note -->\r?\nAll stories merged: #11, #12$'
+    }
     Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 1 -Exactly -ParameterFilter { ($Arguments -join ' ') -eq 'issue edit 5 --repo o/r --remove-label agent:planned' }
-    Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 1 -Exactly -ParameterFilter { ($Arguments -join ' ') -eq 'issue close 5 --repo o/r' }
+    Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 2 -Exactly
+  }
+  It 'exits 2 but has closed the issue when the label removal fails after the close' {
+    Mock Invoke-ApExternal { [pscustomobject]@{ ExitCode = 1; StdOut = ''; StdErr = 'boom' } } -ModuleName Autopilot -ParameterFilter { $Arguments -contains '--remove-label' }
+    Set-Snap @(Issue 5 @(Plan-Comment $script:two '2026-12-01T00:05:00Z')) @((Spr 11 5 's1' 'merged'), (Spr 12 5 's2' 'merged'))
+    @(Invoke-ApSweepCommand -Repo 'o/r' 2>$null 6>$null)[-1] | Should -Be 2
+    Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 1 -Exactly -ParameterFilter { $Arguments[1] -eq 'close' -and $Arguments[2] -eq '5' }
+  }
+  It 'keeps sweeping after one issue fails and exits 2' {
+    $plan = Plan-Comment $script:two '2026-12-01T00:05:00Z'
+    Mock Invoke-ApExternal { [pscustomobject]@{ ExitCode = 1; StdOut = ''; StdErr = 'boom' } } -ModuleName Autopilot -ParameterFilter { $Arguments[2] -eq '5' }
+    Set-Snap @((Issue 5 @($plan)), (Issue 6 @($plan))) @((Spr 11 5 's1' 'merged'), (Spr 12 5 's2' 'merged'), (Spr 21 6 's1' 'merged'), (Spr 22 6 's2' 'merged'))
+    $all = @(Invoke-ApSweepCommand -Repo 'o/r' 2>&1 6>$null)
+    $all[-1] | Should -Be 2
+    @($all | Where-Object { $_ -is [System.Management.Automation.ErrorRecord] }).Count | Should -Be 1
+    Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 1 -Exactly -ParameterFilter { $Arguments[1] -eq 'close' -and $Arguments[2] -eq '6' }
   }
   It 'leaves an issue with only one of two stories merged' {
     Set-Snap @(Issue 5 @(Plan-Comment $script:two '2026-12-01T00:05:00Z')) @((Spr 11 5 's1' 'merged'), (Spr 12 5 's2' 'open'))
@@ -77,7 +95,7 @@ Describe 'Invoke-ApSweepCommand' {
     Set-Snap @((Issue 5 @($old, $new) @('agent', 'agent:planned', 'agent:replan')), (Issue 6 @(Plan-Comment $script:two '2026-12-01T00:05:00Z') @('agent', 'agent:planned', 'agent:replan'))) @((Spr 12 5 's2' 'open' $true), (Spr 21 6 's1' 'merged'), (Spr 22 6 's2' 'merged'))
     Invoke-ApSweepCommand 6>$null | Out-Null
     Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 0 -ParameterFilter { $Arguments -contains 'agent:replan' }
-    Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 4 -Exactly
+    Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 3 -Exactly
   }
   It 'exits 2 when a gh call fails' {
     Mock Invoke-ApExternal { [pscustomobject]@{ ExitCode = 1; StdOut = ''; StdErr = 'boom' } } -ModuleName Autopilot
