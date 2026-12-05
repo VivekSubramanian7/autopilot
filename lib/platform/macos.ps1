@@ -371,12 +371,17 @@ function Get-ApColimaPlistText {
 function Test-ApDockerHost {
   [CmdletBinding()]
   param()
-  $autoStart = ((Get-MacLaunchctlPrint $ApColimaLabel).ExitCode -eq 0)
-  $c = Invoke-ApExternal -Name 'colima' -Arguments @('status')
+  # Never throws: a tool that cannot be launched (not installed) is reported in Detail.
+  $autoStart = try { (Get-MacLaunchctlPrint $ApColimaLabel).ExitCode -eq 0 } catch { $false }
+  $c = try { Invoke-ApExternal -Name 'colima' -Arguments @('status') } catch {
+    return @{ Ok = $false; AutoStart = $autoStart; Detail = (Protect-ApText "colima not found: $($_.Exception.Message)") }
+  }
   if ($c.ExitCode -ne 0) {
     return @{ Ok = $false; AutoStart = $autoStart; Detail = (Protect-ApText "colima status exited $($c.ExitCode): $("$($c.StdErr)$($c.StdOut)".Trim())") }
   }
-  $d = Invoke-ApExternal -Name 'docker' -Arguments @('info', '--format', '{{.ServerVersion}}') -Environment (Get-ApDockerContext).Env
+  $d = try { Invoke-ApExternal -Name 'docker' -Arguments @('info', '--format', '{{.ServerVersion}}') -Environment (Get-ApDockerContext).Env } catch {
+    return @{ Ok = $false; AutoStart = $autoStart; Detail = (Protect-ApText "docker not found: $($_.Exception.Message)") }
+  }
   if ($d.ExitCode -ne 0) {
     return @{ Ok = $false; AutoStart = $autoStart; Detail = (Protect-ApText "docker info exited $($d.ExitCode): $($d.StdErr.Trim())") }
   }
@@ -394,10 +399,10 @@ function Start-ApDockerHost {
   Invoke-ApLaunchdReload -Label $ApColimaLabel -PlistPath $path
   for ($i = 0; $i -lt 60; $i++) {
     if ((Test-ApDockerHost).Ok) { return }
-    Start-Sleep -Seconds 5
+    if ($i -lt 59) { Start-Sleep -Seconds 5 }
   }
-  $s = Invoke-ApExternal -Name 'colima' -Arguments @('status')
-  throw (New-ApError -Id 'ApExternalError' -Message (Protect-ApText "The Docker host did not come up within 5 minutes. colima status: $("$($s.StdErr)$($s.StdOut)".Trim())"))
+  $status = try { $s = Invoke-ApExternal -Name 'colima' -Arguments @('status'); "$($s.StdErr)$($s.StdOut)".Trim() } catch { "colima not found: $($_.Exception.Message)" }
+  throw (New-ApError -Id 'ApExternalError' -Message (Protect-ApText "The Docker host did not come up within 5 minutes. colima status: $status"))
 }
 
 function Get-ApAlwaysOnStatus {

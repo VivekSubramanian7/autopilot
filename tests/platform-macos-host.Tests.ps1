@@ -93,6 +93,22 @@ Describe 'Test-ApDockerHost' -Skip:(-not $IsMacOS) {
     $r = Test-ApDockerHost
     $r.Ok | Should -BeFalse; $r.Detail | Should -Match 'docker'
   }
+  It 'reports a colima that cannot be launched instead of throwing' {
+    Mock Invoke-ApExternal -ModuleName Autopilot -ParameterFilter { $Name -eq 'colima' } { throw 'No such file or directory' }
+    $r = $null
+    { $script:r = Test-ApDockerHost } | Should -Not -Throw
+    $script:r.Ok | Should -BeFalse; $script:r.Detail | Should -Match 'colima not found'
+  }
+  It 'reports a docker that cannot be launched instead of throwing' {
+    Mock Invoke-ApExternal -ModuleName Autopilot -ParameterFilter { $Name -eq 'docker' } { throw 'No such file or directory' }
+    { $script:r = Test-ApDockerHost } | Should -Not -Throw
+    $script:r.Ok | Should -BeFalse; $script:r.Detail | Should -Match 'docker not found'
+  }
+  It 'AutoStart is false when the autostart check itself fails' {
+    Mock Invoke-ApExternal -ModuleName Autopilot -ParameterFilter { $Name -eq 'id' } { throw 'boom' }
+    { $script:r = Test-ApDockerHost } | Should -Not -Throw
+    $script:r.AutoStart | Should -BeFalse; $script:r.Ok | Should -BeTrue
+  }
   It 'AutoStart is false when the launchd job is not loaded (exit 113)' {
     $script:LaunchctlExit = 113
     (Test-ApDockerHost).AutoStart | Should -BeFalse
@@ -119,10 +135,15 @@ Describe 'Start-ApDockerHost' -Skip:(-not $IsMacOS) {
     Should -Invoke Invoke-ApLaunchdReload -ModuleName Autopilot -Times 1 -Exactly -ParameterFilter { $Label -eq 'dev.autopilot.colima' }
     $script:Polls | Should -Be 3
   }
+  It 'still throws the timeout message when the final colima status cannot run' {
+    Mock Test-ApDockerHost -ModuleName Autopilot { @{ Ok = $false; AutoStart = $true; Detail = 'x' } }
+    Mock Invoke-ApExternal -ModuleName Autopilot { throw 'No such file' }
+    { Start-ApDockerHost -Workspace $script:Ws } | Should -Throw '*did not come up within 5 minutes*'
+  }
   It 'throws with the last colima status after the 5 minute cap' {
     Mock Test-ApDockerHost -ModuleName Autopilot { @{ Ok = $false; AutoStart = $true; Detail = 'colima status failed' } }
     { Start-ApDockerHost -Workspace $script:Ws } | Should -Throw '*colima is starting*'
-    Should -Invoke Start-Sleep -ModuleName Autopilot -Times 60 -Exactly -ParameterFilter { $Seconds -eq 5 }
+    Should -Invoke Start-Sleep -ModuleName Autopilot -Times 59 -Exactly -ParameterFilter { $Seconds -eq 5 }
   }
 }
 
