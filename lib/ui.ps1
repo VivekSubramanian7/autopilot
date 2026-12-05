@@ -10,15 +10,21 @@ function Write-ApStepResult {
   Write-Host "$mark Step $($Step.Number): $($Step.Title) - $Message"
 }
 
-# Shows a numbered menu and returns the chosen option text, or $null when input is not interactive or not a valid answer.
+function Test-ApInputRedirected { [CmdletBinding()] param() [Console]::IsInputRedirected }
+
+# Shows a numbered menu and returns the chosen option text. An invalid answer asks again. Returns $null when input is
+# redirected or ends (Read-Host gives $null).
 function Read-ApChoice {
   [CmdletBinding()]
   [OutputType([string])]
   param([Parameter(Mandatory)][string[]]$Options, [string]$Prompt = 'Choose')
-  if ([Console]::IsInputRedirected) { return $null }
+  if (Test-ApInputRedirected) { return $null }
   for ($i = 0; $i -lt $Options.Count; $i++) { Write-Host "  $($i + 1)) $($Options[$i])" }
-  $answer = Read-Host "$Prompt [1-$($Options.Count)]"
-  $n = 0
-  if ([int]::TryParse(([string]$answer).Trim(), [ref]$n) -and $n -ge 1 -and $n -le $Options.Count) { return $Options[$n - 1] }
-  $null
+  while ($true) {
+    $answer = Read-Host "$Prompt [1-$($Options.Count)]"
+    if ($null -eq $answer) { return $null }
+    $n = 0
+    if ([int]::TryParse(([string]$answer).Trim(), [ref]$n) -and $n -ge 1 -and $n -le $Options.Count) { return $Options[$n - 1] }
+    Write-Host "Please type a number from 1 to $($Options.Count)."
+  }
 }

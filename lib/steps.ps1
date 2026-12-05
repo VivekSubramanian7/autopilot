@@ -76,8 +76,12 @@ function Invoke-ApStep {
       if ($choice -eq 'Retry') { $retry = $true }
       elseif ($choice -eq 'Skip') { return 'skipped-by-user' }
       elseif ($choice -eq 'Ask Claude') {
-        $ctx = New-ApHelpContext -Step $Step -ErrorText $err -DoctorText ''
-        Invoke-ApClaudeHelp -ContextPath $ctx
+        try {
+          $ctx = New-ApHelpContext -Step $Step -ErrorText $err -DoctorText ''
+          Invoke-ApClaudeHelp -ContextPath $ctx
+        } catch {
+          Write-Host (Protect-ApText "Could not start Claude help: $($_.Exception.Message)")
+        }
       }
       else { return 'failed' }
     }

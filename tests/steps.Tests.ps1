@@ -52,7 +52,6 @@ Describe 'Invoke-ApStep' {
   }
   It 'retries after Do throws and ends done' {
     $script:doCalls = 0
-    $script:choices = @('Retry')
     Mock Read-ApChoice -ModuleName Autopilot -MockWith { 'Retry' }
     $s = New-TestStep @{ Do = { $script:doCalls++; if ($script:doCalls -eq 1) { throw 'boom' } } }
     Invoke-ApStep -Step $s | Should -Be 'done'
@@ -76,7 +75,14 @@ Describe 'Invoke-ApStep' {
     $script:doCalls | Should -Be 1
     Should -Invoke Invoke-ApClaudeHelp -ModuleName Autopilot -Times 1 -ParameterFilter { Test-Path -LiteralPath $ContextPath }
   }
-  It 'returns skipped-by-user for Skip and failed for Quit' {
+  It 'returns to the menu when Ask Claude itself fails' {
+    $script:n = 0
+    Mock Read-ApChoice -ModuleName Autopilot -MockWith { $script:n++; if ($script:n -eq 1) { 'Ask Claude' } else { 'Skip' } }
+    Mock Invoke-ApClaudeHelp -ModuleName Autopilot -MockWith { throw 'claude: command not found' }
+    Invoke-ApStep -Step (New-TestStep @{ Do = { throw 'boom' } }) -ClaudeAvailable | Should -Be 'skipped-by-user'
+    Should -Invoke Read-ApChoice -ModuleName Autopilot -Times 2
+  }
+  It 'returns failed for Quit' {
     Mock Read-ApChoice -ModuleName Autopilot -MockWith { 'Quit' }
     Invoke-ApStep -Step (New-TestStep @{ Do = { throw 'x' } }) | Should -Be 'failed'
   }
@@ -109,9 +115,37 @@ Describe 'New-ApHelpContext' {
 Describe 'Invoke-ApClaudeHelp' {
   It 'runs claude interactively with the context path and platform' {
     Mock Invoke-ApInteractive -ModuleName Autopilot -MockWith { 0 }
+    $plat = Get-ApPlatform
     Invoke-ApClaudeHelp -ContextPath '/tmp/ctx.md'
     Should -Invoke Invoke-ApInteractive -ModuleName Autopilot -ParameterFilter {
-      $Name -eq 'claude' -and ($Arguments -join ' ') -like '*Read /tmp/ctx.md. Help me fix this autopilot setup step on this computer (macos). Explain before running commands.*'
+      $Name -eq 'claude' -and ($Arguments -join ' ') -like "*Read /tmp/ctx.md. Help me fix this autopilot setup step on this computer ($plat). Explain before running commands.*"
     }
+  }
+}
+
+Describe 'Read-ApChoice' {
+  BeforeEach { Mock Write-Host -ModuleName Autopilot -MockWith { } }
+  It 'returns the chosen option' {
+    Mock Test-ApInputRedirected -ModuleName Autopilot -MockWith { $false }
+    Mock Read-Host -ModuleName Autopilot -MockWith { '2' }
+    Read-ApChoice -Options @('A', 'B') | Should -Be 'B'
+  }
+  It 'asks again after an invalid answer' {
+    $script:answers = [System.Collections.Queue]::new(@('x', '', '5', '1'))
+    Mock Test-ApInputRedirected -ModuleName Autopilot -MockWith { $false }
+    Mock Read-Host -ModuleName Autopilot -MockWith { $script:answers.Dequeue() }
+    Read-ApChoice -Options @('A', 'B') | Should -Be 'A'
+    Should -Invoke Read-Host -ModuleName Autopilot -Times 4
+  }
+  It 'returns null when input is redirected' {
+    Mock Test-ApInputRedirected -ModuleName Autopilot -MockWith { $true }
+    Mock Read-Host -ModuleName Autopilot -MockWith { '1' }
+    Read-ApChoice -Options @('A', 'B') | Should -BeNullOrEmpty
+    Should -Invoke Read-Host -ModuleName Autopilot -Times 0
+  }
+  It 'returns null at end of input' {
+    Mock Test-ApInputRedirected -ModuleName Autopilot -MockWith { $false }
+    Mock Read-Host -ModuleName Autopilot -MockWith { $null }
+    Read-ApChoice -Options @('A', 'B') | Should -BeNullOrEmpty
   }
 }
