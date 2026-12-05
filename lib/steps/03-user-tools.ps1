@@ -50,6 +50,7 @@ function New-ApStepUserTools {
       $missing = @(Get-ApMissingTools)
       if ($missing -contains 'claude') {
         $installer = (Get-ApPlatformDefaults).ClaudeInstaller
+        if (-not $installer -or -not $installer.Name) { throw 'This platform layer does not provide ClaudeInstaller, so Claude Code cannot be installed here.' }
         Write-Host "Installing Claude Code with Anthropic's installer..."
         $code = Invoke-ApInteractive -Name $installer.Name -Arguments $installer.Arguments
         if ($code -ne 0) { throw "The Claude Code installer exited $code." }

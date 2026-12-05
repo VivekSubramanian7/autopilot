@@ -77,6 +77,27 @@ Describe 'step 03: tools' {
   }
 }
 
+Describe 'platform keys the steps need' {
+  BeforeEach {
+    $env:AUTOPILOT_HOME = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+    Mock Write-Host -ModuleName Autopilot { }
+    Mock Invoke-ApInteractive -ModuleName Autopilot { 0 }
+  }
+  It 'step 03 throws a plain message when the platform layer has no ClaudeInstaller' {
+    $d = Defaults @{ RequiredTools = @('claude') }; $d.Remove('ClaudeInstaller'); $script:noKey = $d
+    Mock Get-ApPlatformDefaults -ModuleName Autopilot { $script:noKey }
+    Mock Invoke-ApExternal -ModuleName Autopilot { throw 'not found' }
+    { & (StepById 'user-tools').Do } | Should -Throw '*platform layer does not provide ClaudeInstaller*'
+    Should -Invoke Invoke-ApInteractive -ModuleName Autopilot -Times 0
+  }
+  It 'step 05 throws a plain message when the platform layer has no ClaudeTokenStore' {
+    $d = Defaults @{ UseSetupToken = $true }; $d.Remove('ClaudeTokenStore'); $script:noKey = $d
+    Mock Get-ApPlatformDefaults -ModuleName Autopilot { $script:noKey }
+    Mock Invoke-ApExternal -ModuleName Autopilot { Res 0 }
+    { & (StepById 'claude').Do } | Should -Throw '*platform layer does not provide ClaudeTokenStore*'
+  }
+}
+
 Describe 'step 04: GitHub sign-in' {
   BeforeEach {
     $env:AUTOPILOT_HOME = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
@@ -93,9 +114,15 @@ Describe 'step 04: GitHub sign-in' {
   }
   AfterEach { try { Stop-Transcript | Out-Null } catch { } }
 
-  It 'the PAT reaches gh only via -InputText and never the transcript' {
+  It 'the PAT reaches gh only via -InputText and never the screen or the transcript' {
     Mock Get-ApSetupSteps -ModuleName Autopilot { @(StepById 'github') }
-    Invoke-ApSetup | Should -Be 0
+    # Pass-through, so the transcript is checked as written: a leak cannot hide behind the final redaction.
+    Mock Protect-ApText -ModuleName Autopilot { [string]$Text }
+    $out = @(Invoke-ApSetup 6>&1)
+    $out | Where-Object { $_ -is [int] } | Should -Be 0
+    $hostText = ($out | Where-Object { $_ -isnot [int] } | ForEach-Object { "$_" }) -join "`n"
+    $hostText | Should -Match 'Pull requests'   # the host output was captured
+    $hostText | Should -Not -Match ([regex]::Escape($script:pat))
     Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 1 -ParameterFilter {
       $Name -eq 'gh' -and ($Arguments -join ' ') -eq 'auth login --with-token' -and $InputText -ceq $script:pat
     }
@@ -105,6 +132,8 @@ Describe 'step 04: GitHub sign-in' {
     $logs.Count | Should -Be 1
     $text = Get-Content -Raw -LiteralPath $logs[0].FullName
     $text | Should -Match 'Pull requests'   # the transcript did capture the step's output
+    $text | Should -Not -Match ([regex]::Escape($script:pat))
+    $text | Should -Not -Match 'REDACTED'   # nothing needed redacting
     Test-ApContainsSecret $text | Should -BeFalse
     { Stop-Transcript } | Should -Throw   # no transcript left running
   }

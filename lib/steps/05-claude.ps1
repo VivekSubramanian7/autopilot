@@ -35,6 +35,7 @@ function New-ApStepClaude {
         if ($code -ne 0) { throw "claude setup-token exited $code." }
         Write-Host 'Now paste the token when asked for the password below. autopilot never sees it.'
         $store = $defaults.ClaudeTokenStore
+        if (-not $store -or -not $store.Name) { throw 'This platform layer does not provide ClaudeTokenStore, so the Claude token cannot be stored.' }
         $code = Invoke-ApInteractive -Name $store.Name -Arguments $store.Arguments
         if ($code -ne 0) { throw "Storing the token ($($store.Name)) exited $code." }
       }
