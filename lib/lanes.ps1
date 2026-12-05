@@ -49,6 +49,25 @@ function Test-ApPlanApproved([hashtable]$Issue, [hashtable]$Plan) {
   (ConvertTo-ApTime $Issue.PlanOkAt) -gt (ConvertTo-ApTime $Plan.CreatedAt)
 }
 
+# The story a PR claims, trusted only when the PR is from this repo (not a fork) and its head ref is exactly the story's branch
+# <BranchPrefix>issue-<n>-<id>, with <n> and <id> from the same `Autopilot-Story: #<n>/<id>` body line. Anyone can write that
+# line in a PR body; only autopilot's own story PR sits on the story's branch. -Issue: only a line naming that issue counts.
+# Takes a snapshot PR (Body, HeadRef, IsCrossRepository) or a gh row (body, headRefName, isCrossRepository).
+# Returns @{ Issue; StoryId } or $null.
+function Get-ApPrStory {
+  [CmdletBinding()]
+  param([Parameter(Mandatory)]$Pr, [AllowEmptyString()][string]$BranchPrefix = 'agent/', [int]$Issue = 0)
+  if ($Pr.IsCrossRepository) { return $null }
+  $issueRx = if ($Issue -gt 0) { "$Issue" } else { '\d+' }
+  if ([string]$Pr.Body -notmatch "(?m)^Autopilot-Story:\s*#($issueRx)/(\S+)") { return $null }
+  $n = 0
+  if (-not [int]::TryParse($Matches[1], [ref]$n) -or $n -le 0) { return $null }
+  $id = $Matches[2]
+  $head = if ($null -ne $Pr.HeadRef) { [string]$Pr.HeadRef } else { [string]$Pr.HeadRefName }
+  if ($head -cne "${BranchPrefix}issue-$n-$id") { return $null }
+  @{ Issue = $n; StoryId = $id }
+}
+
 function Get-ApInFlight {
   [CmdletBinding()]
   param([Parameter(Mandatory)][hashtable]$Snapshot, [string]$BranchPrefix = 'agent/')
@@ -84,15 +103,16 @@ function Get-ApInFlight {
   }
 
   # Open story PRs the story list may not know about (an issue that lost its queue label still has work on a branch).
-  # The Autopilot-Story body line is the primary identity (independent of the branch prefix); the prefix is a second net.
+  # Only same-repo PRs count: a fork can name its branch anything and write any body. A story is claimed by the trusted
+  # Autopilot-Story line (Get-ApPrStory: the line and the head ref agree); an agent-prefixed head is a second net.
   foreach ($pr in @($Snapshot.PullRequests)) {
+    if ($pr.IsCrossRepository) { continue }
     $head = if ($pr.ContainsKey('HeadRef')) { [string]$pr.HeadRef } else { [string]$pr.HeadRefName }
-    $byBody = [string]$pr.Body -match '(?m)^Autopilot-Story:\s*#(\d+)/(\S+)'
-    if ($byBody) { $bi = [int]$Matches[1]; $bs = $Matches[2] }
+    $claim = Get-ApPrStory -Pr $pr -BranchPrefix $BranchPrefix
     $byHead = $BranchPrefix -and $head.StartsWith($BranchPrefix, [StringComparison]::Ordinal)
-    if (-not $byBody -and -not $byHead) { continue }
+    if (-not $claim -and -not $byHead) { continue }
     $files = @(@($pr.Files) | ForEach-Object { if ($_ -is [System.Collections.IDictionary]) { $_.Path } else { [string]$_ } })
-    if ($byBody) { & $add "$bi/$bs" $bi $bs 'open-pr' $files }
+    if ($claim) { & $add "$($claim.Issue)/$($claim.StoryId)" $claim.Issue $claim.StoryId 'open-pr' $files }
     elseif ($head -match ('^' + [regex]::Escape($BranchPrefix) + 'issue-(\d+)-(\S+)$')) { & $add "$([int]$Matches[1])/$($Matches[2])" ([int]$Matches[1]) $Matches[2] 'open-pr' $files }
     else { & $add "pr#$($pr.Number)" 0 '' 'open-pr' $files }
   }

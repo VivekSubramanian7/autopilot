@@ -129,15 +129,18 @@ function Get-GhPullRequest {
   }
 }
 
+# Story PRs of an issue, any state. Only PRs that pass the story trust rule (Get-ApPrStory: same repo, head ref exactly the
+# story's branch) count: a fork author can edit an old fork PR's body, and sweep closes issues from merged story PRs.
 function Get-GhStoryPr {
-  param([string]$Repo, [int]$Issue)
+  param([string]$Repo, [int]$Issue, [string]$BranchPrefix = 'agent/')
   # No date filter: an old merged story PR must still count as merged.
   $search = "`"Autopilot-Story: #$Issue/`" in:body"
-  $prs = Invoke-GhJson -Arguments @('pr', 'list', '--repo', $Repo, '--state', 'all', '--search', $search, '--limit', '200', '--json', 'number,state,isDraft,headRefName,body,files,createdAt')
+  $prs = Invoke-GhJson -Arguments @('pr', 'list', '--repo', $Repo, '--state', 'all', '--search', $search, '--limit', '200', '--json', 'number,state,isDraft,headRefName,isCrossRepository,body,files,createdAt')
   foreach ($p in @($prs)) {
-    # The search is fuzzy: keep only PRs whose body really has the line for this issue.
-    if ([string]$p.body -notmatch "(?m)^Autopilot-Story:\s*#$Issue/(\S+)") { continue }
-    @{ Number = [int]$p.number; Issue = $Issue; StoryId = $Matches[1]; State = ([string]$p.state).ToLowerInvariant()
+    # The search is fuzzy: keep only PRs whose body really has the line for this issue, on that story's own branch.
+    $claim = Get-ApPrStory -Pr $p -BranchPrefix $BranchPrefix -Issue $Issue
+    if (-not $claim) { continue }
+    @{ Number = [int]$p.number; Issue = $Issue; StoryId = $claim.StoryId; State = ([string]$p.state).ToLowerInvariant(); IsCrossRepository = $false
        IsDraft = [bool]$p.isDraft; HeadRef = [string]$p.headRefName; CreatedAt = [string]$p.createdAt; Files = [string[]]@(@($p.files) | ForEach-Object { $_.path }) }
   }
 }
@@ -193,11 +196,11 @@ function Get-ApRepoSnapshot {
   $repoFiles = [string[]]@(@($tree.tree) | Where-Object { $_.type -eq 'blob' } | ForEach-Object { $_.path })
 
   # Covers only issues still carrying the queue label (issues_to_prs.label): the list above is the only source of planned issues.
-  $storyPrs = @($issues | Where-Object { $_.Labels -contains 'agent:planned' } | ForEach-Object { Get-GhStoryPr -Repo $Repo -Issue $_.Number })
+  $storyPrs = @($issues | Where-Object { $_.Labels -contains 'agent:planned' } | ForEach-Object { Get-GhStoryPr -Repo $Repo -Issue $_.Number -BranchPrefix ([string]$RepoConfig['jobs']['issues_to_prs']['branch_prefix']) })
 
   $sinceText = $Since.ToUniversalTime().ToString("yyyy-MM-dd'T'HH:mm:ss'Z'")
-  $merged = Invoke-GhJson -Arguments @('pr', 'list', '--repo', $Repo, '--state', 'merged', '--search', "merged:>=$sinceText", '--limit', '200', '--json', 'number,headRefName,mergedAt')
-  $mergedSince = @(@($merged) | ForEach-Object { @{ Number = [int]$_.number; HeadRef = [string]$_.headRefName; MergedAt = [string]$_.mergedAt } })
+  $merged = Invoke-GhJson -Arguments @('pr', 'list', '--repo', $Repo, '--state', 'merged', '--search', "merged:>=$sinceText", '--limit', '200', '--json', 'number,headRefName,isCrossRepository,mergedAt')
+  $mergedSince = @(@($merged) | ForEach-Object { @{ Number = [int]$_.number; HeadRef = [string]$_.headRefName; IsCrossRepository = [bool]$_.isCrossRepository; MergedAt = [string]$_.mergedAt } })
 
   @{
     Repo          = $Repo

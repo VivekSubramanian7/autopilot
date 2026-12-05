@@ -205,6 +205,14 @@ Describe 'Remove-ApWorktrees' {
     $removed | Should -Contain "$script:clone/.wt/fork-pr-31"
     $removed.Count | Should -Be 3
   }
+  It 'does not remove a story worktree for a merged or closed fork PR on a story-named head' {
+    $snap = Snap @{ MergedSince = @(@{ Number = 70; HeadRef = 'agent/issue-1-s1'; IsCrossRepository = $true; MergedAt = '2026-12-10T00:00:00Z' }) }
+    @(Remove-ApWorktrees -Snapshot $snap -Now $script:now -Workspace $script:ws).Count | Should -Be 0
+    Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 0 -ParameterFilter { $Arguments -contains 'remove' }
+    # The same PR from this repo does finish it.
+    $snap.MergedSince[0].IsCrossRepository = $false
+    @(Remove-ApWorktrees -Snapshot $snap -Now $script:now -Workspace $script:ws) | Should -Be @("$script:clone/.wt/agent-issue-1-s1")
+  }
   It 'removes a worktree whose PR was closed without merging' {
     $snap = Snap @{ StoryPrs = @(@{ Number = 12; Issue = 2; StoryId = 's1'; State = 'closed'; HeadRef = 'agent/issue-2-s1' }) }
     @(Remove-ApWorktrees -Snapshot $snap -Now $script:now -Workspace $script:ws) | Should -Be @("$script:clone/.wt/agent-issue-2-s1")

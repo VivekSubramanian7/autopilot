@@ -16,11 +16,13 @@ function Invoke-ApScopeCommand {
     $snap = Get-ApCommandSnapshot $config $Repo $Now
     $pull = @($snap.PullRequests) | Where-Object { $_.Number -eq $Pr } | Select-Object -First 1
     if (-not $pull) { throw (New-ApError -Id 'ApStateError' -Message "PR #$Pr is not an open PR in scope for $Repo.") }
-    if ([string]$pull.Body -notmatch '(?m)^Autopilot-Story:\s*#(\d+)/(\S+)') {
-      Write-Error -Message "autopilot scope: PR #$Pr has no Autopilot-Story line, so it is not a story PR." -ErrorAction Continue
+    $prefix = [string]$rc['jobs']['issues_to_prs']['branch_prefix']
+    $claim = Get-ApPrStory -Pr $pull -BranchPrefix $prefix
+    if (-not $claim) {
+      Write-Error -Message "autopilot scope: PR #$Pr is not a story PR (it needs an Autopilot-Story line, from this repo, on that story's branch $($prefix)issue-<n>-<id>)." -ErrorAction Continue
       return 1
     }
-    $issueNumber = [int]$Matches[1]; $storyId = $Matches[2]
+    $issueNumber = [int]$claim.Issue; $storyId = $claim.StoryId
     $issue = @($snap.Issues) | Where-Object { $_.Number -eq $issueNumber } | Select-Object -First 1
     $story = if ($issue) { @((Get-ApIssuePlan $issue).Stories) | Where-Object { $_.Id -ceq $storyId } | Select-Object -First 1 }
     if (-not $story) {
@@ -29,7 +31,7 @@ function Invoke-ApScopeCommand {
     }
 
     $touch = [string[]]@(@($story.Touch) + @(Get-ApStoryWidenPaths $issue $snap $storyId))
-    $inFlight = @(Get-ApInFlight -Snapshot $snap -BranchPrefix ([string]$rc['jobs']['issues_to_prs']['branch_prefix']))
+    $inFlight = @(Get-ApInFlight -Snapshot $snap -BranchPrefix $prefix)   # same-repo, trusted claims only
     $files = [string[]]@(@($pull.Files) | ForEach-Object { if ($_ -is [System.Collections.IDictionary]) { $_.Path } else { [string]$_ } })
     $scope = Test-ApScope -ChangedFiles $files -Touch $touch -AllowedExtra ([string[]]@($rc['planning']['allowed_extra_paths'])) -InFlight $inFlight -StoryKey "$issueNumber/$storyId"
 

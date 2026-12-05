@@ -222,13 +222,22 @@ Describe 'Select-ApRunnableStories' {
     $r = Pick (Snap @(Issue 2 @(@{ id = 's1'; touch = @('src/c.ts') })) @() @($pr))
     $r.Waiting[0].Reason | Should -Be 'lane'
   }
-  It 'finds an open story PR by its body line when the branch does not match the prefix' {
-    $pr = @{ Number = 5; HeadRef = 'someone/custom-branch'; Body = "Part of #9`nAutopilot-Story: #9/s1`n"; Labels = @(); Comments = @(); Files = @(@{ Path = 'src/c.ts'; Additions = 1; Deletions = 0 }) }
+  It 'finds an open story PR by its body line when the line and its same-repo head ref agree' {
+    $pr = @{ Number = 5; HeadRef = 'agent/issue-9-s1'; IsCrossRepository = $false; Body = "Part of #9`nAutopilot-Story: #9/s1`n"; Labels = @(); Comments = @(); Files = @(@{ Path = 'src/c.ts'; Additions = 1; Deletions = 0 }) }
     $f = @(Get-ApInFlight -Snapshot (Snap @() @() @($pr)))
     $f.Count | Should -Be 1
     $f[0].Issue | Should -Be 9
     $f[0].StoryId | Should -Be 's1'
     (Pick (Snap @(Issue 2 @(@{ id = 's1'; touch = @('src/c.ts') })) @() @($pr))).Waiting[0].Reason | Should -Be 'lane'
+  }
+  It 'ignores a story line on a PR whose head is not that story''s branch: <Why>' -ForEach @(
+    @{ Why = 'a custom same-repo branch'; Head = 'someone/custom-branch'; Fork = $false }
+    @{ Why = 'a fork on a non-agent branch'; Head = 'agent-issue-9-s1'; Fork = $true }
+    @{ Why = 'a fork on the exact story branch name'; Head = 'agent/issue-9-s1'; Fork = $true }
+  ) {
+    $pr = @{ Number = 5; HeadRef = $Head; IsCrossRepository = $Fork; Body = "Autopilot-Story: #9/s1"; Labels = @(); Comments = @(); Files = @(@{ Path = 'src/c.ts'; Additions = 1; Deletions = 0 }) }
+    @(Get-ApInFlight -Snapshot (Snap @() @() @($pr))).Count | Should -Be 0
+    (Pick (Snap @(Issue 2 @(@{ id = 's1'; touch = @('src/c.ts') })) @() @($pr))).Runnable.Count | Should -Be 1
   }
   It 'honours a custom branch_prefix from the repo config' {
     $pr = @{ Number = 5; HeadRef = 'bot/issue-9-s1'; Labels = @(); Comments = @(); Files = @(@{ Path = 'src/c.ts'; Additions = 1; Deletions = 0 }) }

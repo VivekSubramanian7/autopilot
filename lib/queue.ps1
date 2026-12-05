@@ -166,15 +166,7 @@ function New-QueueItem([string]$Repo, [int]$Number, [string]$Kind, [string[]]$Jo
 # branch <branch_prefix>issue-<n>-<id>, with <n> and <id> from the same Autopilot-Story line. Anyone can write that line in a
 # PR body; only autopilot's own story PR sits on the story's branch. Returns @{ Issue; StoryId } or $null.
 function Get-QueuePrStory($Pr, $RepoConfig) {
-  if ($Pr.IsCrossRepository) { return $null }
-  if ([string]$Pr.Body -notmatch '(?m)^Autopilot-Story:\s*#(\d+)/(\S+)') { return $null }
-  $issue = 0
-  if (-not [int]::TryParse($Matches[1], [ref]$issue) -or $issue -le 0) { return $null }
-  $id = $Matches[2]
-  $prefix = [string]$RepoConfig['jobs']['issues_to_prs']['branch_prefix']
-  $head = if ($null -ne $Pr.HeadRef) { [string]$Pr.HeadRef } else { [string]$Pr.HeadRefName }
-  if ($head -cne "${prefix}issue-$issue-$id") { return $null }
-  @{ Issue = $issue; StoryId = $id }
+  Get-ApPrStory -Pr $Pr -BranchPrefix ([string]$RepoConfig['jobs']['issues_to_prs']['branch_prefix'])
 }
 
 function Build-ApQueue {

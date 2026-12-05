@@ -69,6 +69,27 @@ Describe 'Invoke-ApScopeCommand' {
     Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 1 -Exactly
     Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 1 -Exactly -ParameterFilter { $Arguments -contains '--add-label' }
   }
+  It 'refuses (exit 1, nothing posted) a PR whose story line is not backed by its head: <Why>' -ForEach @(
+    @{ Why = 'a fork on the story branch name'; Head = 'agent/issue-1-s1'; Fork = $true }
+    @{ Why = 'a same-repo PR on another branch'; Head = 'feature/x'; Fork = $false }
+  ) {
+    $script:prs[0].HeadRef = $Head
+    $script:prs[0].IsCrossRepository = $Fork
+    $r = Run-Scope
+    $r.Code | Should -Be 1
+    ($r.Err -join ' ') | Should -Match 'not a story PR'
+    Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 0
+  }
+  It 'does not count a fork PR claiming another story as in flight, so no clash is raised' {
+    $fork = Story-Pr 9 2 's1' @('src/c.ts')
+    $fork.IsCrossRepository = $true
+    $script:prs = @($script:prs[0], $fork)
+    $script:storyPrs = @($script:storyPrs[0])
+    $script:prs[0].Files = @(@{ Path = 'src/a.ts' }, @{ Path = 'src/c.ts' })
+    $script:issues = @($script:issues[0])
+    (Run-Scope).Code | Should -Be 0   # widened, not a clash
+    Should -Invoke Invoke-ApExternal -ModuleName Autopilot -Times 0 -ParameterFilter { $Arguments[1] -eq 'ready' -or $Arguments -contains '--add-label' }
+  }
   It 'is wired into the CLI' {
     @(Invoke-ApCli -Command scope -Arguments @('--repo', 'o/r', '--pr', '7') 6>$null)[-1] | Should -Be 0
     @(Invoke-ApCli -Command scope -Arguments @('--repo', 'o/r', '--pr', 'x') 2>$null 6>$null)[-1] | Should -Be 1

@@ -331,8 +331,9 @@ function Remove-ApWorktrees {
   foreach ($wt in @(Get-WtWorktrees $clone)) {
     try {
       $isOpen = $wt.Branch -and @($open | Where-Object { -not $_['IsCrossRepository'] -and $_['HeadRef'] -ceq $wt.Branch }).Count
+      # A branch worktree is finished only by a same-repo PR on that branch: a fork can name its branch like a story's.
       $finished = -not $isOpen -and (
-        ($wt.Branch -and @($done | Where-Object { $_['HeadRef'] -ceq $wt.Branch }).Count) -or
+        ($wt.Branch -and @($done | Where-Object { -not $_['IsCrossRepository'] -and $_['HeadRef'] -ceq $wt.Branch }).Count) -or
         ($wt.Folder -cmatch '^(?:fork-)?pr-(\d+)$' -and @($done | Where-Object { [int]$_['Number'] -eq [int]$Matches[1] }).Count))
       $remove = $finished
       if (-not $remove -and (Test-Path -LiteralPath $wt.Path -PathType Container)) {

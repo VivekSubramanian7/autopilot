@@ -243,6 +243,24 @@ Describe 'Get-ApRepoSnapshot' {
       $s.StoryPrs[0].State | Should -Be 'merged'
       $s.StoryPrs[0].Files | Should -Be @('src/a.ts')
     }
+    It 'keeps only story PRs from this repo whose head ref is exactly the story branch the line names' {
+      $rows = @(
+        [pscustomobject]@{ number = 30; state = 'MERGED'; isDraft = $false; headRefName = 'agent/issue-12-s2'; isCrossRepository = $false; body = "Autopilot-Story: #12/s2"; files = @(); createdAt = '' }
+        [pscustomobject]@{ number = 40; state = 'MERGED'; isDraft = $false; headRefName = 'agent/issue-12-s1'; isCrossRepository = $true; body = "Autopilot-Story: #12/s1"; files = @(); createdAt = '' }
+        [pscustomobject]@{ number = 41; state = 'CLOSED'; isDraft = $false; headRefName = 'agent-issue-12-s3'; isCrossRepository = $true; body = "Autopilot-Story: #12/s3"; files = @(); createdAt = '' }
+        [pscustomobject]@{ number = 42; state = 'MERGED'; isDraft = $false; headRefName = 'feature/claims'; isCrossRepository = $false; body = "Autopilot-Story: #12/s4"; files = @(); createdAt = '' }
+        [pscustomobject]@{ number = 43; state = 'MERGED'; isDraft = $false; headRefName = 'agent/issue-12-s5'; isCrossRepository = $false; body = "Autopilot-Story: #12/s6"; files = @(); createdAt = '' }
+      )
+      Use-GhRoutes @(@{ Match = 'pr list * --state all *'; Value = $rows })
+      $s = Get-Snap
+      Should -Invoke Invoke-ApExternalJson -ModuleName Autopilot -Times 1 -ParameterFilter { ($Arguments -join ' ') -like 'pr list*--state all*--json *isCrossRepository*' }
+      @($s.StoryPrs | ForEach-Object { $_.Number }) | Should -Be @(30)
+    }
+    It 'records whether a merged PR came from a fork' {
+      Use-GhRoutes
+      $null = Get-Snap
+      Should -Invoke Invoke-ApExternalJson -ModuleName Autopilot -Times 1 -ParameterFilter { ($Arguments -join ' ') -like 'pr list*--state merged*--json number,headRefName,isCrossRepository,mergedAt' }
+    }
     It 'does not date-filter the story search (F15)' {
       Use-GhRoutes
       $null = Get-Snap
