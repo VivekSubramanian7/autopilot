@@ -2,7 +2,9 @@
 # `autopilot post`: the only door for GitHub writes (Task 12 rulings 2 and 3). Agents write a body with their Write tool to the
 # bodies folder, <workspace>/.autopilot-bodies/, and name it here. autopilot runs outside the agent-shell sandbox, checks the
 # file and the body, and sends it to gh on stdin with a fixed argument list and a clean environment.
-#   autopilot post --repo <owner/repo> --kind <kind> [--target <n>] --file <name> [--base --head --title --draft] [--comment-id <id>]
+#   autopilot post --repo <owner/repo> --kind <kind> [--target <n>] --file <name> [--base --head --title --draft] [--comment-id <id>] [--item <run-id>/<index>]
+# I1: a plan comment (<!-- autopilot:plan) may be posted only as an issue-comment, by a plan item (--item, its jobs include
+# plan_issue) on its own issue; autopilot first removes plan-ok from the issue, so the owner approves the new plan again.
 # Exit 0 posted (the URL or id on stdout), 1 usage or validation error, 2 gh failed.
 
 $script:PostKinds = @('issue-comment', 'pr-comment', 'pr-create', 'review', 'review-reply', 'summary-update')
@@ -11,6 +13,14 @@ $script:PostReviewCommentKeys = @('path', 'line', 'side', 'start_line', 'start_s
 $script:PostSummaryMarker = '<!-- autopilot:summary -->'
 
 function Test-PostMarked([object]$Body) { $Body -is [string] -and $Body -match '^\s*<!-- autopilot:' }
+function Test-PostPlanMarker([string]$Body) { $Body -match '^\s*<!--\s*autopilot:plan\b' }
+
+# The queue item named by --item (<run-id>/<index>), or an ApHostCmdError.
+function Get-PostItem([string]$Item) {
+  if ($Item -cnotmatch '^(?<run>[^/]+)/(?<index>\d+)$') { throw (New-HcError "--item must be <run-id>/<index>, got '$Item'.") }
+  try { Get-WtQueueItem -RunId $Matches['run'] -Index ([int]$Matches['index']) }
+  catch { throw (New-HcError $_.Exception.Message) }
+}
 
 # Checks a review payload and returns @{ Payload; Redacted }, rebuilt from the allowed keys only.
 function ConvertTo-PostReview([string]$Text) {
@@ -68,7 +78,8 @@ function Invoke-ApPostCommand {
     [string]$Head,
     [string]$Title,
     [switch]$Draft,
-    [string]$CommentId
+    [string]$CommentId,
+    [string]$Item
   )
   Invoke-HcCommand 'post' {
     if ($Kind -cnotin $script:PostKinds) { throw (New-HcError "--kind must be one of $($script:PostKinds -join ', '), got '$Kind'.") }
@@ -101,11 +112,21 @@ function Invoke-ApPostCommand {
       $redacted = $body -cne $text
       $stdin = if ($needsId) { ConvertTo-Json -InputObject @{ body = $body } -Compress } else { $body }
     }
+    $isPlan = $Kind -ne 'review' -and (Test-PostPlanMarker $text)
+    if ($isPlan) {
+      if ($Kind -ne 'issue-comment') { throw (New-HcError 'A plan comment (<!-- autopilot:plan) is posted only as an issue-comment.') }
+      if (-not $Item) { throw (New-HcError 'Posting a plan comment needs --item <run-id>/<index> of the plan item.') }
+      $q = Get-PostItem $Item
+      if (@($q['jobs']) -notcontains 'plan_issue') { throw (New-HcError "Item $Item does not plan; only a plan item may post a plan comment.") }
+      if ([string]$q['repo'] -cne $Repo -or [int]$q['number'] -ne $n) { throw (New-HcError "Item $Item plans $($q['repo'])#$($q['number']), not $Repo#$n.") }
+    }
     $cleanTitle = Protect-ApText $Title
     if ($cleanTitle -cne $Title) { $redacted = $true }
     if ($Kind -eq 'summary-update') { Assert-PostSummaryComment $Repo $n $CommentId }
     if ($redacted) { Write-Error -Message "autopilot post: warning: text that looked like a secret was redacted from '$File' before posting." -ErrorAction Continue }
 
+    # A new plan withdraws the owner's approval first; if that fails, nothing is posted.
+    if ($isPlan) { [void](Invoke-HcGhChecked @('issue', 'edit', "$n", '--repo', $Repo, '--remove-label', 'plan-ok')) }
     $gh = switch ($Kind) {
       'issue-comment' { @('issue', 'comment', "$n", '--repo', $Repo, '--body-file', '-') }
       'pr-comment' { @('pr', 'comment', "$n", '--repo', $Repo, '--body-file', '-') }

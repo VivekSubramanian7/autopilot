@@ -201,6 +201,65 @@ Describe 'autopilot post' {
     (Post @('--repo', 'o/r', '--kind', 'issue-comment', '--target', '5', '--file', 'h.md')).Code | Should -Be 1
     $script:Calls.Count | Should -Be 0
   }
+  Context 'I1: plan markers are bound to plan items, and posting one withdraws plan-ok' {
+    BeforeEach {
+      $dir = Join-Path (Get-ApPaths).Runs 'r1'
+      [void](New-Item -ItemType Directory -Path $dir -Force)
+      $items = @(
+        @{ index = 1; repo = 'o/r'; number = 5; kind = 'issue'; jobs = @('plan_issue') }
+        @{ index = 2; repo = 'o/r'; number = 5; kind = 'story'; storyId = 's1'; jobs = @('implement_story') }
+      )
+      Set-Content (Join-Path $dir 'queue-plan.json') (ConvertTo-Json @{ runId = 'r1'; phase = 'plan'; items = @($items[0]) } -Depth 5)
+      Set-Content (Join-Path $dir 'queue-work.json') (ConvertTo-Json @{ runId = 'r1'; phase = 'work'; items = @($items[1]) } -Depth 5)
+      $script:plan = "<!-- autopilot:plan -->`n``````yaml`nstories: []`n``````"
+    }
+    It 'a plan item: removes plan-ok from the issue first, then posts the plan' {
+      $f = Body 'p.md' $script:plan
+      $r = Post @('--repo', 'o/r', '--kind', 'issue-comment', '--target', '5', '--item', 'r1/1', '--file', 'p.md')
+      $r.Code | Should -Be 0
+      $script:Calls.Count | Should -Be 2
+      $script:Calls[0].Args | Should -Be 'issue|edit|5|--repo|o/r|--remove-label|plan-ok'
+      $script:Calls[0].Clean | Should -BeTrue
+      $script:Calls[1].Args | Should -Be 'issue|comment|5|--repo|o/r|--body-file|-'
+      Test-Path $f | Should -BeFalse
+    }
+    It 'refuses a plan marker without --item, and calls nothing' {
+      Body 'p.md' $script:plan | Out-Null
+      (Post @('--repo', 'o/r', '--kind', 'issue-comment', '--target', '5', '--file', 'p.md')).Code | Should -Be 1
+      $script:Calls.Count | Should -Be 0
+    }
+    It 'refuses a plan marker from an item that does not plan (a story worker)' {
+      Body 'p.md' "<!-- autopilot:plan   -->`nx" | Out-Null
+      $r = Post @('--repo', 'o/r', '--kind', 'issue-comment', '--target', '5', '--item', 'r1/2', '--file', 'p.md')
+      $r.Code | Should -Be 1
+      ($r.Err -join ' ') | Should -Match 'plan'
+      $script:Calls.Count | Should -Be 0
+    }
+    It 'refuses a plan marker for another issue or repo than the item''s, or an unknown item' {
+      Body 'p.md' $script:plan | Out-Null
+      (Post @('--repo', 'o/r', '--kind', 'issue-comment', '--target', '6', '--item', 'r1/1', '--file', 'p.md')).Code | Should -Be 1
+      (Post @('--repo', 'o/r', '--kind', 'issue-comment', '--target', '5', '--item', 'r1/9', '--file', 'p.md')).Code | Should -Be 1
+      (Post @('--repo', 'o/r', '--kind', 'issue-comment', '--target', '5', '--item', 'nonsense', '--file', 'p.md')).Code | Should -Be 1
+      $script:Calls.Count | Should -Be 0
+    }
+    It 'refuses a plan marker in any kind but issue-comment' {
+      Body 'p.md' $script:plan | Out-Null
+      (Post @('--repo', 'o/r', '--kind', 'pr-comment', '--target', '5', '--item', 'r1/1', '--file', 'p.md')).Code | Should -Be 1
+      $script:Calls.Count | Should -Be 0
+    }
+    It 'posts nothing when removing plan-ok fails (exit 2)' {
+      Mock Invoke-ApExternal -ModuleName Autopilot -MockWith { $global:ApPostTestCalls.Add(@{ Args = ($Arguments -join '|') }); [pscustomobject]@{ ExitCode = 1; StdOut = ''; StdErr = 'HTTP 502' } }
+      $f = Body 'p.md' $script:plan
+      (Post @('--repo', 'o/r', '--kind', 'issue-comment', '--target', '5', '--item', 'r1/1', '--file', 'p.md')).Code | Should -Be 2
+      @($script:Calls | Where-Object { $_.Args -like 'issue|comment|*' }).Count | Should -Be 0
+      Test-Path $f | Should -BeTrue
+    }
+    It 'a non-plan body still needs no --item' {
+      Body 'n.md' '<!-- autopilot:note -->' | Out-Null
+      (Post @('--repo', 'o/r', '--kind', 'issue-comment', '--target', '5', '--file', 'n.md')).Code | Should -Be 0
+      $script:Calls.Count | Should -Be 1
+    }
+  }
   It 'exits 2 and keeps the file when gh fails' {
     Mock Invoke-ApExternal -ModuleName Autopilot -MockWith { [pscustomobject]@{ ExitCode = 1; StdOut = ''; StdErr = 'HTTP 502' } }
     $f = Body 'n.md' '<!-- autopilot:note -->'

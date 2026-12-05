@@ -102,7 +102,7 @@ function ConvertTo-ApBrief {
   # 7. Conversation: everything said on the item except agent notes, which have their own section. A story brief already
   # carries its story from the plan, so the plan comment (which holds every sibling story too) is left out of it.
   $byTime = { ConvertTo-ApTime $_.CreatedAt }
-  $talk = @(@($subject.Comments) | Where-Object { -not $_.IsAgentNote -and -not ($isStoryItem -and [string]$_.Body -match '^\s*<!--\s*autopilot:plan\s*-->') } | Sort-Object -Stable $byTime)
+  $talk = @(@($subject.Comments) | Where-Object { -not $_.IsAgentNote -and -not ($isStoryItem -and -not $_.Untrusted -and [string]$_.Body -match '^\s*<!--\s*autopilot:plan\s*-->') } | Sort-Object -Stable $byTime)
   if ($talk.Count) { $sections.Add("## Conversation`n`n$(($talk | ForEach-Object { Format-BrfComment $_ }) -join "`n`n")") }
 
   # 8. Earlier agent notes

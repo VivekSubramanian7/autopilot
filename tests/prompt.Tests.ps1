@@ -354,7 +354,7 @@ Describe 'Task 12 rulings 2: every GitHub write goes through autopilot post' {
 
   It 'planner: validates the plan file in the bodies folder, then posts that same file' {
     Assert-Has $p.Planner 'autopilot plan validate --repo <owner/repo> --file <run-id>-<index>-plan.md'
-    Assert-Has $p.Planner 'autopilot post --repo <owner/repo> --kind issue-comment --target <n> --file <run-id>-<index>-plan.md'
+    Assert-Has $p.Planner 'autopilot post --repo <owner/repo> --kind issue-comment --target <n> --item <run-id>/<index> --file <run-id>-<index>-plan.md'
   }
 
   It 'worker: opens the story PR, replies on review threads and notes through autopilot post' {

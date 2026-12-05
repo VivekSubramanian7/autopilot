@@ -46,7 +46,8 @@ function ConvertFrom-ApPlanStory($Raw, [int]$Index, [System.Collections.Generic.
   $story
 }
 
-# Takes the newest comment whose body starts with the plan marker. Never throws.
+# Takes the newest comment whose body starts with the plan marker. Never throws. A comment marked Untrusted (a marker comment
+# by someone other than autopilot's login, I1) is never a plan.
 function Get-ApPlanFromComments {
   param([Parameter(Mandatory)][AllowEmptyCollection()][array]$Comments)
   $result = @{ Found = $false; CommentAuthor = $null; CreatedAt = $null; Url = ''; Stories = @(); Errors = @() }
@@ -54,6 +55,7 @@ function Get-ApPlanFromComments {
     $best = $null; $bestTime = [datetime]::MinValue
     foreach ($c in $Comments) {
       if ([string](Get-ApMapValue $c 'Body') -notmatch '^\s*<!--\s*autopilot:plan\s*-->') { continue }
+      if (Get-ApMapValue $c 'Untrusted') { continue }
       $t = [datetime]::MinValue
       [void][datetime]::TryParse([string](Get-ApMapValue $c 'CreatedAt'), [cultureinfo]::InvariantCulture, [Globalization.DateTimeStyles]::AdjustToUniversal -bor [Globalization.DateTimeStyles]::AssumeUniversal, [ref]$t)
       if ($null -eq $best -or $t -ge $bestTime) { $best = $c; $bestTime = $t }   # later list position wins a tie

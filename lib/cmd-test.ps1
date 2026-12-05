@@ -5,11 +5,11 @@
 # A seam for tests: the poll loop sleeps through this.
 function Start-ApTestSleep([TimeSpan]$Duration) { Start-Sleep -Seconds ([int][math]::Ceiling($Duration.TotalSeconds)) }
 
-function Get-ApTestIssueState($Repo, [int]$Number) {
+function Get-ApTestIssueState($Repo, [int]$Number, [string]$AgentLogin) {
   $view = Invoke-GhJson -Arguments @('issue', 'view', "$Number", '--repo', $Repo, '--json', 'labels,comments')
   @{
     Labels   = [string[]]@(@($view.labels) | ForEach-Object { $_.name })
-    Comments = @(@($view.comments) | ForEach-Object { ConvertTo-GhComment (Get-GhLogin $_.author) $_.body $_.createdAt 'comment' ([string]$_.url) })
+    Comments = @(@($view.comments) | ForEach-Object { ConvertTo-GhComment (Get-GhLogin $_.author) $_.body $_.createdAt 'comment' ([string]$_.url) $AgentLogin })
   }
 }
 
@@ -64,10 +64,11 @@ function Invoke-ApTest {
     $branch = "${prefix}issue-$n-s1"
     Write-Host "Filed $Repo#$n ($title). Waiting up to $([int]$Timeout.TotalMinutes) min for the agent."
 
+    $agentLogin = [string](Invoke-GhJson -Arguments @('api', 'user')).login   # I1: only its marker comments are the agent's
     $seen = @{}; $prNumbers = [System.Collections.Generic.List[int]]::new(); $elapsed = [TimeSpan]::Zero   # deliberately the sum of poll intervals, not wall clock, so a mocked sleep is deterministic
     $outcome = $null; $plan = $null; $comments = @()
     while ($true) {
-      $issue = Get-ApTestIssueState $Repo $n
+      $issue = Get-ApTestIssueState $Repo $n $agentLogin
       $comments = $issue.Comments
       $plan = Get-ApPlanFromComments -Comments $comments
       $prs = @(Invoke-GhJson -Arguments @('pr', 'list', '--repo', $Repo, '--head', $branch, '--state', 'all', '--json', 'number,state,headRefName'))

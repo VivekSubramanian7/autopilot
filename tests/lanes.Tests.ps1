@@ -136,7 +136,26 @@ Describe 'Select-ApRunnableStories' {
     $r.Runnable.Count | Should -Be 0
     $r.Waiting[0].Reason | Should -Be 'approval'
     $ok = Issue 1 @(@{ id = 's1'; touch = @('src/a.ts') }) -Labels @('agent', 'agent:planned', 'plan-ok')
+    $ok.PlanOkAt = '2026-12-01T08:00:00Z'   # added after the plan (2026-12-01T00:05:00Z)
     Ids (Pick (Snap @($ok)) (New-Cfg $true)).Runnable | Should -Be @('1/s1')
+  }
+  It 'I1: a plan posted after plan-ok is not approved' {
+    $i = Issue 1 @(@{ id = 's1'; touch = @('src/a.ts') }) -Labels @('agent', 'agent:planned', 'plan-ok')
+    $i.PlanOkAt = '2026-12-01T00:00:00Z'    # before the plan (2026-12-01T00:05:00Z)
+    $r = Pick (Snap @($i)) (New-Cfg $true)
+    $r.Runnable.Count | Should -Be 0
+    $r.Waiting[0].Reason | Should -Be 'approval'
+  }
+  It 'I1: a plan-ok label with no known time is not approval' {
+    $i = Issue 1 @(@{ id = 's1'; touch = @('src/a.ts') }) -Labels @('agent', 'agent:planned', 'plan-ok')
+    (Pick (Snap @($i)) (New-Cfg $true)).Waiting[0].Reason | Should -Be 'approval'
+  }
+  It 'I1: a newer plan comment from another login is ignored; the approved plan still runs' {
+    $foreign = Plan-Comment @(@{ id = 'evil'; touch = @('src/b.ts') })
+    $foreign.Author = 'mallory'; $foreign.CreatedAt = '2026-12-02T00:00:00Z'; $foreign.Untrusted = $true
+    $i = Issue 1 @(@{ id = 's1'; touch = @('src/a.ts') }) -Labels @('agent', 'agent:planned', 'plan-ok') -Extra @($foreign)
+    $i.PlanOkAt = '2026-12-01T08:00:00Z'
+    Ids (Pick (Snap @($i)) (New-Cfg $true)).Runnable | Should -Be @('1/s1')
   }
   It 'does not need plan-ok when require_approval is off' {
     Ids (Pick (Snap @(Issue 1 @(@{ id = 's1'; touch = @('src/a.ts') })))).Runnable | Should -Be @('1/s1')

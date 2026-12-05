@@ -3,12 +3,13 @@ BeforeAll {
   $script:now = [DateTimeOffset]::Parse('2026-12-04T12:00:00Z')
 
   # Fixtures hold only the fields a rule needs. The loader fills the rest of the Task 5 snapshot shape, and maps every
-  # comment through the module's own ConvertTo-GhComment so the marker flags match what Get-ApRepoSnapshot produces.
+  # comment through the module's own ConvertTo-GhComment so the marker flags match what Get-ApRepoSnapshot produces
+  # (the agent's login is octo, I1).
   $script:mod = Get-Module Autopilot
   function script:Get-Snap([string]$Name) {
     $raw = Get-Content -Raw (Join-Path $PSScriptRoot "fixtures/snapshots/$Name.json") | ConvertFrom-Json -AsHashtable -DateKind String
     $mod = $script:mod
-    $comment = { param($c) & $mod { param($c) ConvertTo-GhComment $c.Author $c.Body $c.CreatedAt $(if ($c.Kind) { $c.Kind } else { 'comment' }) } $c }
+    $comment = { param($c) & $mod { param($c) ConvertTo-GhComment $c.Author $c.Body $c.CreatedAt $(if ($c.Kind) { $c.Kind } else { 'comment' }) '' 'octo' } $c }
     $snap = @{
       Repo = 'o/r'; Visibility = 'private'; DefaultBranch = 'main'; HasWorkflows = $true; PullRequests = @(); Issues = @()
       RegistryText = "features: []`n"; RepoFiles = [string[]]@('src/a.ts', 'src/b.ts', 'src/c.ts'); StoryPrs = @(); MergedSince = @()
@@ -191,6 +192,12 @@ Describe 'Build-ApQueue: skips' {
   }
   It 'skips agent:failed until a human comments or pushes' {
     Jobs (Build-ApQueue $cfg @(Get-Snap 'failed') $state $now -Phase work) | Should -Be @('#121:fix_ci,fix_review_comments', '#122:fix_ci')
+  }
+  It 'I1: a marker comment by another login counts as a human comment and re-queues a failed item' {
+    $snap = Get-Snap 'failed'
+    $c = & $script:mod { ConvertTo-GhComment 'mallory' "<!-- autopilot:note -->`nplease retry" '2026-12-03T12:00:00Z' 'comment' '' 'octo' }
+    $snap.Issues[0].Comments = @($snap.Issues[0].Comments) + @($c)
+    Jobs (Build-ApQueue $cfg @($snap) $state $now -Phase plan) | Should -Be @('#124:plan_issue', '#125:plan_issue')
   }
   It 'skips a failed issue until a human comments' {
     Jobs (Build-ApQueue $cfg @(Get-Snap 'failed') $state $now -Phase plan) | Should -Be @('#125:plan_issue')

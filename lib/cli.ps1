@@ -104,10 +104,10 @@ function Invoke-ApCliPost([string[]]$Arguments) {
     $rest.Add($(if ($Arguments[$i] -ceq '--comment-id') { '--comment_id' } else { $Arguments[$i] }))
     if ($i + 1 -lt $Arguments.Count) { $i++; $rest.Add($Arguments[$i]) }
   }
-  Invoke-ApCliWithOptions 'post' $rest.ToArray() @('repo', 'kind', 'file') @('target', 'base', 'head', 'title', 'comment_id') {
+  Invoke-ApCliWithOptions 'post' $rest.ToArray() @('repo', 'kind', 'file') @('target', 'base', 'head', 'title', 'comment_id', 'item') {
     param($o)
     Invoke-ApPostCommand -Repo $o.repo -Kind $o.kind -File $o.file -Target ([string]$o.target) -Base ([string]$o.base) -Head ([string]$o.head) `
-      -Title ([string]$o.title) -CommentId ([string]$o.comment_id) -Draft:$draft
+      -Title ([string]$o.title) -CommentId ([string]$o.comment_id) -Item ([string]$o.item) -Draft:$draft
   }
 }
 

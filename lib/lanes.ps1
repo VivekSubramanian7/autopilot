@@ -32,14 +32,21 @@ function ConvertTo-ApTime($Text) {
 }
 
 # Failed notes about the story, and whether it is stopped: 2+ failures with the newest one newer than the newest human issue comment.
-# A human comment is any issue comment that is not an autopilot marker comment (plan, note, summary, review).
+# A human comment is any issue comment that is not an autopilot marker comment (plan, note, summary, review) by autopilot's login.
 function Get-ApStoryFailureState {
   param([hashtable]$Issue, [hashtable]$Snapshot, [string]$StoryId)
   $failed = @(Get-ApIssueStoryNotes $Issue $Snapshot $StoryId | Where-Object { $_.NoteAttrs['result'] -ceq 'failed' })
-  $human = @(@($Issue.Comments) | Where-Object { [string]$_.Body -notmatch '^\s*<!--\s*autopilot:' } | ForEach-Object { ConvertTo-ApTime $_.CreatedAt })
+  $human = @(@($Issue.Comments) | Where-Object { Test-ApHumanMarker $_ } | ForEach-Object { ConvertTo-ApTime $_.CreatedAt })
   $h = if ($human.Count -gt 0) { ($human | Measure-Object -Maximum).Maximum } else { [DateTimeOffset]::MinValue }
   $newest = if ($failed.Count -gt 0) { (@($failed | ForEach-Object { ConvertTo-ApTime $_.CreatedAt }) | Measure-Object -Maximum).Maximum } else { [DateTimeOffset]::MinValue }
   @{ Failures = $failed.Count; Stopped = [bool]($failed.Count -ge 2 -and $newest -gt $h) }
+}
+
+# I1: the owner approved this plan: the plan-ok label is on the issue and was added after the plan comment was posted. A label
+# whose time is unknown (PlanOkAt missing) is not approval; `autopilot post` also removes plan-ok whenever a plan is posted.
+function Test-ApPlanApproved([hashtable]$Issue, [hashtable]$Plan) {
+  if (@($Issue.Labels) -notcontains 'plan-ok' -or -not $Issue.PlanOkAt -or -not $Plan.Found) { return $false }
+  (ConvertTo-ApTime $Issue.PlanOkAt) -gt (ConvertTo-ApTime $Plan.CreatedAt)
 }
 
 function Get-ApInFlight {
@@ -132,6 +139,7 @@ function Select-ApRunnableStories {
         $fs = Get-ApStoryFailureState $issue $snap $story.Id
         $candidates.Add(@{
             Repo = $snap.Repo; Issue = $issue.Number; IssueLabels = @($issue.Labels); Story = $story; Failures = $fs.Failures; Stopped = $fs.Stopped
+            Approved = (Test-ApPlanApproved $issue $plan)
             Created = [datetime]::Parse([string]$issue.CreatedAt, [cultureinfo]::InvariantCulture, [Globalization.DateTimeStyles]::AdjustToUniversal -bor [Globalization.DateTimeStyles]::AssumeUniversal)
             CreatedAt = [string]$issue.CreatedAt
             Merged = @($prs | Where-Object { $_.State -eq 'merged' } | ForEach-Object { $_.StoryId })
@@ -145,7 +153,7 @@ function Select-ApRunnableStories {
       $s = $c.Story
       $info = @{ Repo = $c.Repo; Issue = $c.Issue; StoryId = $s.Id }
       if ($c.Stopped) { & $wait $info 'failed-twice' @(); continue }
-      if ($needApproval -and $c.IssueLabels -notcontains 'plan-ok') { & $wait $info 'approval' @(); continue }
+      if ($needApproval -and -not $c.Approved) { & $wait $info 'approval' @(); continue }
       $unmet = @(@($s.DependsOn) | Where-Object { $c.Merged -cnotcontains $_ } | ForEach-Object { "#$($c.Issue)/$_" })
       if ($unmet.Count -gt 0) { & $wait $info 'deps' $unmet; continue }
       $blocker = $busy | Where-Object { Test-ApTouchOverlap $c.Touch $_.Touch } | Select-Object -First 1

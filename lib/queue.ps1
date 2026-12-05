@@ -14,11 +14,17 @@ function Get-QueueMax([object[]]$Times) {
   $max
 }
 
-# A comment written by a human: not an autopilot marker comment (note, review, summary, plan), not empty
-# (a bare APPROVED review has no body), and not by a bot (codecov, vercel, github-actions, ...).
+# A comment written by a human: not an autopilot marker comment (note, review, summary, plan) by autopilot's own login (a
+# marker comment by anyone else is Untrusted, I1), not empty (a bare APPROVED review has no body), and not by a bot
+# (codecov, vercel, github-actions, ...).
 function Test-QueueHumanComment($Comment) {
   $body = [string]$Comment.Body
-  [bool]($body.Trim() -and $body -notmatch '^\s*<!--\s*autopilot:' -and -not (Test-QueueBotLogin ([string]$Comment.Author)))
+  [bool]($body.Trim() -and (Test-ApHumanMarker $Comment) -and -not (Test-QueueBotLogin ([string]$Comment.Author)))
+}
+
+# True for a comment that is not autopilot's own: unmarked, or marked by another login (Untrusted, I1).
+function Test-ApHumanMarker($Comment) {
+  [bool]([string]$Comment.Body -notmatch '^\s*<!--\s*autopilot:' -or $Comment.Untrusted)
 }
 
 # The newest of: an agent note, an agent review, an agent commit. Agent inline review comments carry no marker but

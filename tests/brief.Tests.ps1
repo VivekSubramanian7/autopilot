@@ -6,7 +6,7 @@ BeforeAll {
   $script:cfg.sandbox.setup = 'npm ci'
 
   function script:New-Comment($Author, $Body, $At, $Kind = 'comment', $Url = '') {
-    & $script:mod { param($a, $b, $t, $k, $u) ConvertTo-GhComment $a $b $t $k $u } $Author $Body $At $Kind $Url
+    & $script:mod { param($a, $b, $t, $k, $u) ConvertTo-GhComment $a $b $t $k $u $a } $Author $Body $At $Kind $Url   # each author trusted (I1 is tested in github.Tests)
   }
   function script:New-Snap($Extra) {
     $s = @{

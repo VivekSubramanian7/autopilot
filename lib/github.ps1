@@ -44,20 +44,33 @@ function ConvertTo-GhNoteAttr([string]$Body) {
   $attrs
 }
 
+# I1: a marker comment is the agent's only when its author is the authenticated gh login (GitHub logins are case-insensitive).
+# A marked comment from anyone else is Untrusted: no note, review, summary or plan, and it counts as a human comment.
 function ConvertTo-GhComment {
-  param($Author, [string]$Body, $CreatedAt, [ValidateSet('comment', 'review', 'inline')][string]$Kind, [string]$Url = '')
+  param($Author, [string]$Body, $CreatedAt, [ValidateSet('comment', 'review', 'inline')][string]$Kind, [string]$Url = '', [string]$AgentLogin = '')
   $Body = [string]$Body
+  $marked = $Body -match '^\s*<!--\s*autopilot:'
+  $trusted = -not $marked -or ([string]$AgentLogin -and [string]$Author -ieq $AgentLogin)
   @{
     Author        = $Author
     Body          = $Body
     CreatedAt     = [string]$CreatedAt
     Url           = $Url
     Kind          = $Kind
-    IsAgentNote   = [bool]($Body -match '^\s*<!--\s*autopilot:note\b')
-    NoteAttrs     = (ConvertTo-GhNoteAttr $Body)
-    IsAgentReview = [bool]($Kind -eq 'review' -and $Body -match '^\s*<!--\s*autopilot:review\s*-->')
-    IsSummary     = [bool]($Body -match '^\s*<!--\s*autopilot:summary\s*-->')
+    Untrusted     = [bool](-not $trusted)
+    IsAgentNote   = [bool]($trusted -and $Body -match '^\s*<!--\s*autopilot:note\b')
+    NoteAttrs     = $(if ($trusted) { ConvertTo-GhNoteAttr $Body } else { @{} })
+    IsAgentReview = [bool]($trusted -and $Kind -eq 'review' -and $Body -match '^\s*<!--\s*autopilot:review\s*-->')
+    IsSummary     = [bool]($trusted -and $Body -match '^\s*<!--\s*autopilot:summary\s*-->')
   }
+}
+
+# I1: when the plan-ok label was last added to an issue (the newest `labeled` event for it), or $null.
+function Get-GhPlanOkAt([string]$Repo, [int]$Number) {
+  $events = @(Expand-GhPage (Invoke-GhJson -Arguments @('api', '--paginate', '--slurp', "repos/$Repo/issues/$Number/events")))
+  $at = @($events | Where-Object { [string]$_.event -ceq 'labeled' -and $_.label -and [string]$_.label.name -ceq 'plan-ok' } | ForEach-Object { [string]$_.created_at } |
+      Sort-Object { ConvertTo-ApTime $_ }) | Select-Object -Last 1
+  if ($at) { $at } else { $null }
 }
 
 function ConvertTo-GhCheck($Item) {
@@ -69,7 +82,7 @@ function ConvertTo-GhCheck($Item) {
 }
 
 function Get-GhPullRequest {
-  param([string]$Repo, [int]$Number)
+  param([string]$Repo, [int]$Number, [string]$AgentLogin = '')
   $fields = 'number,title,body,author,baseRefName,headRefName,isDraft,isCrossRepository,headRepositoryOwner,labels,createdAt,updatedAt,statusCheckRollup,commits,comments,reviews,files,closingIssuesReferences'
   $pr = Invoke-GhJson -Arguments @('pr', 'view', "$Number", '--repo', $Repo, '--json', $fields)
   $author = Get-GhLogin $pr.author
@@ -89,9 +102,9 @@ function Get-GhPullRequest {
   }
 
   $comments = [System.Collections.Generic.List[object]]::new()
-  foreach ($c in @($pr.comments)) { $comments.Add((ConvertTo-GhComment (Get-GhLogin $c.author) $c.body $c.createdAt 'comment' ([string]$c.url))) }
-  foreach ($r in @($pr.reviews)) { $comments.Add((ConvertTo-GhComment (Get-GhLogin $r.author) $r.body $r.submittedAt 'review' ([string]$r.url))) }
-  foreach ($c in @(Expand-GhPage $inline)) { $comments.Add((ConvertTo-GhComment (Get-GhLogin $c.user) $c.body $c.created_at 'inline' ([string]$c.html_url))) }
+  foreach ($c in @($pr.comments)) { $comments.Add((ConvertTo-GhComment (Get-GhLogin $c.author) $c.body $c.createdAt 'comment' ([string]$c.url) $AgentLogin)) }
+  foreach ($r in @($pr.reviews)) { $comments.Add((ConvertTo-GhComment (Get-GhLogin $r.author) $r.body $r.submittedAt 'review' ([string]$r.url) $AgentLogin)) }
+  foreach ($c in @(Expand-GhPage $inline)) { $comments.Add((ConvertTo-GhComment (Get-GhLogin $c.user) $c.body $c.created_at 'inline' ([string]$c.html_url) $AgentLogin)) }
 
   @{
     Number            = [int]$pr.number
@@ -137,6 +150,9 @@ function Get-ApRepoSnapshot {
     [Parameter(Mandatory)][DateTimeOffset]$Now,
     [Parameter(Mandatory)][DateTimeOffset]$Since
   )
+  # I1: the login autopilot posts as; only its marker comments are the agent's.
+  $agentLogin = [string](Invoke-GhJson -Arguments @('api', 'user')).login
+  if (-not $agentLogin) { throw (New-ApError -Id 'ApExternalError' -Message 'gh api user returned no login.') }
   $view = Invoke-GhJson -Arguments @('repo', 'view', $Repo, '--json', 'visibility,defaultBranchRef')
   $defaultBranch = [string]$view.defaultBranchRef.name
 
@@ -144,21 +160,23 @@ function Get-ApRepoSnapshot {
 
   $baseBranches = @($RepoConfig['pr_scope']['base_branches'])
   $open = Invoke-GhJson -Arguments @('pr', 'list', '--repo', $Repo, '--state', 'open', '--limit', '200', '--json', 'number,baseRefName')
-  $pullRequests = @(@($open) | Where-Object { $_.baseRefName -in $baseBranches } | ForEach-Object { Get-GhPullRequest -Repo $Repo -Number $_.number })
+  $pullRequests = @(@($open) | Where-Object { $_.baseRefName -in $baseBranches } | ForEach-Object { Get-GhPullRequest -Repo $Repo -Number $_.number -AgentLogin $agentLogin })
 
   $label = [string]$RepoConfig['jobs']['issues_to_prs']['label']
   $issueRows = Invoke-GhJson -Arguments @('issue', 'list', '--repo', $Repo, '--state', 'open', '--label', $label, '--limit', '200',
     '--json', 'number,title,body,author,labels,createdAt,updatedAt,comments')
   $issues = @(@($issueRows) | ForEach-Object {
+      $labels = [string[]]@(@($_.labels) | ForEach-Object { $_.name })
       @{
         Number    = [int]$_.number
         Title     = [string]$_.title
         Body      = [string]$_.body
         Author    = Get-GhLogin $_.author
-        Labels    = [string[]]@(@($_.labels) | ForEach-Object { $_.name })
+        Labels    = $labels
         CreatedAt = [string]$_.createdAt
         UpdatedAt = [string]$_.updatedAt
-        Comments  = @(@($_.comments) | ForEach-Object { ConvertTo-GhComment (Get-GhLogin $_.author) $_.body $_.createdAt 'comment' ([string]$_.url) })
+        PlanOkAt  = $(if ($labels -ccontains 'plan-ok') { Get-GhPlanOkAt $Repo ([int]$_.number) } else { $null })
+        Comments  = @(@($_.comments) | ForEach-Object { ConvertTo-GhComment (Get-GhLogin $_.author) $_.body $_.createdAt 'comment' ([string]$_.url) $agentLogin })
       }
     })
 
@@ -183,6 +201,7 @@ function Get-ApRepoSnapshot {
 
   @{
     Repo          = $Repo
+    AgentLogin    = $agentLogin
     Visibility    = ([string]$view.visibility).ToLowerInvariant()
     DefaultBranch = $defaultBranch
     HasWorkflows  = [bool]$wf.Found

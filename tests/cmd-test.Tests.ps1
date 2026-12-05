@@ -22,6 +22,7 @@ Describe 'Invoke-ApTest' {
         if ($script:registry) { return (& $ok '{"content":"ZmVhdHVyZXM6IFtdCg=="}') }
         return [pscustomobject]@{ ExitCode = 1; StdOut = ''; StdErr = 'HTTP 404: Not Found' }
       }
+      if ($a -eq 'api user') { return (& $ok '{"login":"bot"}') }
       if ($a -like 'issue create*') { $script:log.Add($a); return (& $ok 'https://github.com/o/r/issues/7') }
       if ($a -like 'issue view*') {
         $i = [math]::Min($script:polls, $t.Count - 1); $script:polls++

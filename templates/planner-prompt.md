@@ -82,7 +82,7 @@ Rules for stories:
    - Exit code 1: it prints each error as `<path>: <message>`. Fix them in the file and validate again, up to three attempts in all.
    - Exit code 2: GitHub or the config could not be read. Don't post the plan. Post a comment `<!-- autopilot:note -->` saying validation could not run, and stop.
 3. If the plan is still invalid after three attempts: don't post it. Post a comment whose first line is `<!-- autopilot:note plan=invalid -->`, followed by the remaining errors, then add the label: `autopilot label --repo <owner/repo> --target <n> --add agent:failed`. Stop.
-4. Post a new plan comment with that same file: `autopilot post --repo <owner/repo> --kind issue-comment --target <n> --file <run-id>-<index>-plan.md`.
+4. Post a new plan comment with that same file: `autopilot post --repo <owner/repo> --kind issue-comment --target <n> --item <run-id>/<index> --file <run-id>-<index>-plan.md`. A plan comment needs `--item`: autopilot refuses it from any item that is not a plan item, and removes the `plan-ok` label from the issue, so the owner approves the new plan again.
 5. Labels: `autopilot label --repo <owner/repo> --target <n> --add agent:planned --remove agent:replan --remove agent:needs-info`. Only you remove `agent:replan`.
 6. Post your handoff note (below).
 
