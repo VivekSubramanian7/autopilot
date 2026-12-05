@@ -54,19 +54,21 @@ launcher_text() {
   cat <<LAUNCHER_EOF
 #!/bin/zsh -f
 typeset -a keep
-for v in HOME USER LOGNAME TERM LANG LC_ALL TMPDIR COLUMNS LINES; do
-  (( \${+parameters[\$v]} )) && keep+=("\$v=\${(P)v}")
+for v in HOME USER TERM LANG LC_ALL TMPDIR COLUMNS LINES; do
+  [[ \${parameters[\$v]-} == *export* ]] && keep+=("\$v=\${(P)v}")
 done
+# zsh invents LOGNAME (often "root") when the caller has none, so keep it only when it is the real user.
+[[ -n "\${LOGNAME-}" && "\$LOGNAME" == "\$(/usr/bin/id -un)" ]] && keep+=("LOGNAME=\$LOGNAME")
 exec /usr/bin/env -i "\${keep[@]}" PATH="/usr/local/bin:${prefix}/bin:\${HOME:-}/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin" ${pwsh} -NoProfile -File /usr/local/lib/autopilot/autopilot.ps1 "\$@"
 LAUNCHER_EOF
 }
 
 check_system() {
   local ver major arch
-  ver=$(sw_vers -productVersion)
+  ver=$(sw_vers -productVersion) || die "could not read the macOS version."
   major=${ver%%.*}
   [[ "$major" == <-> ]] && (( major >= 13 )) || die "autopilot needs macOS 13 or later (this is macOS $ver)."
-  arch=$(uname -m)
+  arch=$(uname -m) || die "could not read the machine architecture."
   [[ "$arch" == arm64 || "$arch" == x86_64 ]] || die "autopilot supports arm64 and x86_64 Macs (this is $arch)."
 }
 
@@ -77,7 +79,8 @@ admin_phase() {
     print -r -- '/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"'
     exit 1
   fi
-  prefix=$(brew --prefix)
+  prefix=$(brew --prefix) || die "brew --prefix failed."
+  [[ $prefix =~ '^/[A-Za-z0-9._/-]+$' ]] || die "unexpected Homebrew prefix '$prefix'."
 
   if ! brew list powershell > /dev/null 2>&1; then run brew install powershell; fi
   local -a missing
@@ -90,9 +93,13 @@ admin_phase() {
     run_tty sudo sysadminctl -addUser agent -fullName "autopilot agent" -password -
   fi
 
-  sha=$(curl -fsSL -H 'Accept: application/vnd.github.sha' "https://api.github.com/repos/$owner/autopilot/commits/$ref")
+  sha=$(curl -fsSL -H 'Accept: application/vnd.github.sha' "https://api.github.com/repos/$owner/autopilot/commits/$ref") ||
+    die "could not resolve '$ref' of $owner/autopilot to a commit."
   [[ "$sha" =~ '^[0-9a-f]{40}$' ]] || die "could not resolve '$ref' of $owner/autopilot to a commit."
-  if (( DRY_RUN )); then tmp=/tmp/autopilot-install.XXXXXX; else tmp=$(mktemp -d); fi
+  if (( DRY_RUN )); then tmp=/tmp/autopilot-install.XXXXXX; else
+    tmp=$(mktemp -d) || die "could not create a temporary folder."
+    trap 'rm -rf "$tmp"' EXIT
+  fi
   run curl -fsSL -o "$tmp/autopilot.tgz" "https://codeload.github.com/$owner/autopilot/tar.gz/$sha"
   run sudo rm -rf "$toolkit"
   run sudo mkdir -p "$toolkit" /usr/local/bin
@@ -104,10 +111,9 @@ admin_phase() {
   run sudo chmod 755 "$LAUNCHER"
   run sudo chown root:wheel "$LAUNCHER"
   print -r -- "$prefix/bin" | put_file /etc/paths.d/autopilot
-  if (( ! DRY_RUN )); then rm -rf "$tmp"; fi
 
   if [[ -z "$(pwsh -NoProfile -c 'Get-Module -ListAvailable powershell-yaml' 2> /dev/null || true)" ]]; then
-    run sudo pwsh -c 'Install-Module powershell-yaml -Scope AllUsers -Force'
+    run sudo "$prefix/bin/pwsh" -c 'Install-Module powershell-yaml -Scope AllUsers -Force'
   fi
   run sudo pmset -a sleep 0 disksleep 0 autorestart 1
   run sudo defaults write /Library/Preferences/.GlobalPreferences MultipleSessionEnabled -bool true
@@ -158,6 +164,7 @@ main() {
       *) die "usage: install.sh [--ref <ref>] [--owner <github-user>] [--dry-run]" ;;
     esac
   done
+  [[ $toolkit == /?*/?* && $toolkit != *..* ]] || die "AUTOPILOT_TOOLKIT must be an absolute path of at least two components, without '..'."
   [[ "$ref" =~ '^[A-Za-z0-9._/-]+$' ]] || die "invalid --ref '$ref'"
   [[ "$owner" =~ '^[A-Za-z0-9-]+$' ]] || die "invalid --owner '$owner'"
 

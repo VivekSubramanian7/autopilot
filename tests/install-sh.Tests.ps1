@@ -55,7 +55,7 @@ Describe 'install.sh admin phase (dry run)' {
       '+ brew install gh git colima docker ripgrep'
       "+ sudo sysadminctl -addUser agent -fullName 'autopilot agent' -password -"
       "+ sudo chown -R root:wheel $($r.Toolkit)"
-      "+ sudo pwsh -c 'Install-Module powershell-yaml -Scope AllUsers -Force'"
+      "+ sudo /opt/homebrew/bin/pwsh -c 'Install-Module powershell-yaml -Scope AllUsers -Force'"
       '+ sudo pmset -a sleep 0 disksleep 0 autorestart 1'
     )
     $at = -1
@@ -92,6 +92,18 @@ Describe 'install.sh admin phase (dry run)' {
     $r.Code | Should -Be 0 -Because $r.All
     $r.Out | Should -Match ([regex]::Escape("codeload.github.com/tester/autopilot/tar.gz/$($script:sha)"))
     $r.Out | Should -Not -Match 'refs/heads'
+  }
+  It 'a failed commit lookup: exit 1 with a could-not-resolve message' {
+    $r = Invoke-Install -Env @{ STUB_CURL_FAIL = '1' }
+    $r.Code | Should -Be 1
+    $r.All | Should -Match 'could not resolve'
+  }
+  It 'refuses a dangerous AUTOPILOT_TOOLKIT before any sudo line' {
+    foreach ($bad in '/', '/usr', '/tmp/../etc', 'relative/dir') {
+      $r = Invoke-Install -Env @{ AUTOPILOT_TOOLKIT = $bad }
+      $r.Code | Should -Be 1 -Because $bad
+      $r.Out | Should -Not -Match '\+ sudo rm' -Because $bad
+    }
   }
   It 'rejects an unsafe ref' {
     $r = Invoke-Install -Arguments @('--dry-run', '--ref', 'a;b', '--owner', 'tester')
@@ -166,5 +178,17 @@ Describe 'install.sh launcher' {
     $r.StdOut | Should -Match '(?m)^TERM=xterm$'
     $r.StdOut | Should -Not -Match '(?m)^USER='
     $r.StdOut | Should -Match '(?m)^ARGS: -NoProfile -File /usr/local/lib/autopilot/autopilot\.ps1 setup$'
+  }
+  It 'passes no variable the caller did not export (no COLUMNS, LINES or invented LOGNAME; LOGNAME kept only when it is the real user)' {
+    $stub = Join-Path $TestDrive 'fakepwsh2'
+    Set-Content -LiteralPath $stub -Value "#!/bin/sh`n/usr/bin/env"
+    $launcher = Join-Path $TestDrive 'autopilot-launcher2'
+    Set-Content -LiteralPath $launcher -Value (Get-LauncherText '/opt/homebrew' $stub) -NoNewline
+    Invoke-ApExternal -Name '/bin/chmod' -Arguments @('+x', $stub, $launcher) | Out-Null
+    $r = Invoke-ApExternal -Name $launcher -CleanEnvironment -Environment @{ HOME = '/home/someone' }
+    $r.ExitCode | Should -Be 0 -Because $r.StdErr
+    $r.StdOut | Should -Not -Match '(?m)^(COLUMNS|LINES|LOGNAME)='
+    $r = Invoke-ApExternal -Name $launcher -CleanEnvironment -Environment @{ HOME = '/home/someone'; LOGNAME = [Environment]::UserName }
+    $r.StdOut | Should -Match "(?m)^LOGNAME=$([regex]::Escape([Environment]::UserName))"
   }
 }

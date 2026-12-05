@@ -1,3 +1,4 @@
 #!/bin/zsh
-# Stub for curl: prints a canned commit SHA for the GitHub API call; downloads nothing.
+# Stub for curl: fails when STUB_CURL_FAIL=1; otherwise prints a canned commit SHA for the GitHub API call; downloads nothing.
+[[ "${STUB_CURL_FAIL:-}" == 1 ]] && exit 22
 print -r -- 0123456789abcdef0123456789abcdef01234567
