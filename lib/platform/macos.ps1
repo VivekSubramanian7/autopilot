@@ -49,3 +49,232 @@ function Get-ApDockerContext {
   $socket = Join-Path $HOME '.colima/default/docker.sock'
   @{ Name = 'colima'; Socket = $socket; Env = @{ DOCKER_HOST = "unix://$socket" } }
 }
+
+# ---- launchd schedule adapter (Task 13M) ----
+
+$ApRunLabel = 'dev.autopilot.run'
+# launchd gives jobs a minimal PATH. Homebrew lives in /opt/homebrew/bin on Apple silicon; Claude Code's native installer uses ~/.local/bin.
+$ApMacJobPath = '/usr/local/bin:/opt/homebrew/bin:{home}/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin'
+
+# $HOME is read-only inside pwsh, so tests steer paths through the HOME variable of the environment.
+function Get-MacHomeDir {
+  if ($env:HOME) { $env:HOME } else { [string]$HOME }
+}
+
+function Get-ApLaunchAgentsDir { Join-Path $HOME 'Library/LaunchAgents' }
+
+function Write-MacPlistString($W, [string]$Value) { $W.WriteElementString('string', $Value) }
+
+# Keys and values go through XmlWriter, which escapes them. Layout is fixed so the same input gives the same text.
+function ConvertTo-ApLaunchdPlist {
+  [CmdletBinding()]
+  [OutputType([string])]
+  param(
+    [Parameter(Mandatory)][string]$Label,
+    [Parameter(Mandatory)][string[]]$ProgramArguments,
+    [array]$Slots = @(),
+    [Parameter(Mandatory)][string]$StdOut,
+    [Parameter(Mandatory)][string]$StdErr,
+    [Parameter(Mandatory)][hashtable]$Environment,
+    [switch]$RunAtLoad,
+    [switch]$KeepAlive
+  )
+  $stream = [IO.MemoryStream]::new()
+  $settings = [Xml.XmlWriterSettings]@{
+    Indent = $true; IndentChars = "`t"; NewLineChars = "`n"; NewLineHandling = [Xml.NewLineHandling]::Replace
+    OmitXmlDeclaration = $true   # written by hand below: XmlWriter spells the encoding lower case
+    Encoding = [Text.UTF8Encoding]::new($false)
+  }
+  $w = [Xml.XmlWriter]::Create($stream, $settings)
+  $w.WriteDocType('plist', '-//Apple//DTD PLIST 1.0//EN', 'http://www.apple.com/DTDs/PropertyList-1.0.dtd', [NullString]::Value)
+  $w.WriteStartElement('plist'); $w.WriteAttributeString('version', '1.0')
+  $w.WriteStartElement('dict')
+  $w.WriteElementString('key', 'Label'); Write-MacPlistString $w $Label
+  $w.WriteElementString('key', 'ProgramArguments')
+  $w.WriteStartElement('array'); foreach ($a in $ProgramArguments) { Write-MacPlistString $w $a }; $w.WriteEndElement()
+  $w.WriteElementString('key', 'EnvironmentVariables')
+  $w.WriteStartElement('dict')
+  foreach ($k in ($Environment.Keys | Sort-Object { [string]$_ })) {
+    $w.WriteElementString('key', [string]$k); Write-MacPlistString $w ([string]$Environment[$k])
+  }
+  $w.WriteEndElement()
+  $slotList = @($Slots | Where-Object { $null -ne $_ })
+  if ($slotList.Count -gt 0) {
+    $w.WriteElementString('key', 'StartCalendarInterval')
+    $w.WriteStartElement('array')
+    foreach ($s in $slotList) {
+      $w.WriteStartElement('dict')
+      foreach ($pair in @(@('Weekday', $s.Weekday), @('Hour', $s.Hour), @('Minute', $s.Minute))) {
+        if ($null -eq $pair[1]) { continue }
+        $w.WriteElementString('key', $pair[0]); $w.WriteElementString('integer', ([int]$pair[1]).ToString([cultureinfo]::InvariantCulture))
+      }
+      $w.WriteEndElement()
+    }
+    $w.WriteEndElement()
+  }
+  $w.WriteElementString('key', 'RunAtLoad'); $w.WriteElementString($(if ($RunAtLoad) { 'true' } else { 'false' }), '')
+  if ($KeepAlive) { $w.WriteElementString('key', 'KeepAlive'); $w.WriteElementString('true', '') }
+  $w.WriteElementString('key', 'StandardOutPath'); Write-MacPlistString $w $StdOut
+  $w.WriteElementString('key', 'StandardErrorPath'); Write-MacPlistString $w $StdErr
+  $w.WriteEndElement(); $w.WriteEndElement()
+  $w.Flush(); $w.Dispose()
+  $body = [Text.UTF8Encoding]::new($false).GetString($stream.ToArray())
+  "<?xml version=`"1.0`" encoding=`"UTF-8`"?>`n$body`n"
+}
+
+function Get-ApRunPlistText {
+  [CmdletBinding()]
+  [OutputType([string])]
+  param([Parameter(Mandatory)][System.Collections.IDictionary]$Config)
+  $logs = (Get-ApPaths).Logs
+  $slots = Get-ApScheduleSlots $Config['schedule']   # one array object (the function returns `, @(...)`)
+  ConvertTo-ApLaunchdPlist -Label $ApRunLabel -ProgramArguments @((Get-ApPlatformPaths).LauncherPath, 'run') -Slots @($slots) `
+    -StdOut ([IO.Path]::GetFullPath((Join-Path $logs 'launchd.out'))) -StdErr ([IO.Path]::GetFullPath((Join-Path $logs 'launchd.err'))) `
+    -Environment @{ PATH = $ApMacJobPath.Replace('{home}', (Get-MacHomeDir)) }
+}
+
+function Get-MacUid {
+  $r = Invoke-ApExternal -Name 'id' -Arguments @('-u')
+  if ($r.ExitCode -ne 0) { throw (New-ApError -Id 'ApExternalError' -Message "id -u exited $($r.ExitCode): $($r.StdErr.Trim())") }
+  $r.StdOut.Trim()
+}
+
+function Invoke-MacLaunchctl([string[]]$Arguments) {
+  Invoke-ApExternal -Name 'launchctl' -Arguments $Arguments
+}
+
+# launchctl print succeeds only while the job is loaded.
+function Get-MacLaunchctlPrint([string]$Label) {
+  Invoke-MacLaunchctl @('print', "gui/$(Get-MacUid)/$Label")
+}
+
+function Invoke-ApLaunchdReload {
+  [CmdletBinding()]
+  param([Parameter(Mandatory)][string]$Label, [Parameter(Mandatory)][string]$PlistPath)
+  $uid = Get-MacUid
+  $target = "gui/$uid/$Label"
+  if ((Invoke-MacLaunchctl @('print', $target)).ExitCode -eq 0) {
+    [void](Invoke-MacLaunchctl @('bootout', $target))   # exit code ignored
+    # bootout is asynchronous: wait until the job is gone.
+    $gone = $false
+    for ($i = 0; $i -lt 20 -and -not $gone; $i++) {
+      if ((Invoke-MacLaunchctl @('print', $target)).ExitCode -ne 0) { $gone = $true } else { Start-Sleep -Milliseconds 500 }
+    }
+    if (-not $gone) { throw (New-ApError -Id 'ApExternalError' -Message "launchctl bootout $target did not finish within 10 seconds.") }
+  }
+  $r = Invoke-MacLaunchctl @('bootstrap', "gui/$uid", $PlistPath)
+  if ($r.ExitCode -eq 5) { Start-Sleep -Seconds 1; $r = Invoke-MacLaunchctl @('bootstrap', "gui/$uid", $PlistPath) }   # I/O error right after bootout
+  if ($r.ExitCode -ne 0) {
+    throw (New-ApError -Id 'ApExternalError' -Message (Protect-ApText "launchctl bootstrap gui/$uid $PlistPath exited $($r.ExitCode): $($r.StdErr.Trim())"))
+  }
+}
+
+function Get-MacRunPlistPath { Join-Path (Get-ApLaunchAgentsDir) "$ApRunLabel.plist" }
+
+function Get-ApScheduleState {
+  [CmdletBinding()]
+  param()
+  $path = Get-MacRunPlistPath
+  $exists = Test-Path -LiteralPath $path -PathType Leaf
+  @{
+    Registered = $exists
+    PlistPath  = $path
+    PlistText  = $(if ($exists) { [IO.File]::ReadAllText($path) } else { $null })
+    Loaded     = ((Get-MacLaunchctlPrint $ApRunLabel).ExitCode -eq 0)
+  }
+}
+
+function Get-MacLineDiff([string]$Old, [string]$New) {
+  $d = Compare-Object -ReferenceObject @($Old -split "`n") -DifferenceObject @($New -split "`n")
+  (@($d | ForEach-Object { "$(if ($_.SideIndicator -eq '<=') { '-' } else { '+' }) $($_.InputObject)" })) -join "`n"
+}
+
+function Get-ApScheduleChange {
+  [CmdletBinding()]
+  param([Parameter(Mandatory)][System.Collections.IDictionary]$Config)
+  $state = Get-ApScheduleState
+  $text = Get-ApRunPlistText -Config $Config
+  if ($state.Registered -and $state.PlistText -ceq $text -and $state.Loaded) { return $null }
+  @{
+    Area = 'schedule'; Action = $(if ($state.Registered) { 'update' } else { 'create' }); Id = $ApRunLabel
+    PlistPath = $state.PlistPath; Text = $text
+    Diff = $(if ($state.Registered) { Get-MacLineDiff $state.PlistText $text } else { '' })
+  }
+}
+
+function Invoke-ApScheduleChange {
+  [CmdletBinding()]
+  param([Parameter(Mandatory)][System.Collections.IDictionary]$Change)
+  $path = [IO.Path]::GetFullPath($Change.PlistPath)
+  $dir = Split-Path -Parent $path
+  [void](New-Item -ItemType Directory -Path $dir -Force)
+  # Atomic: a temp file in the same folder, then a move over the target.
+  $tmp = Join-Path $dir ".$ApRunLabel.$([guid]::NewGuid().ToString('N')).tmp"
+  try {
+    [IO.File]::WriteAllBytes($tmp, [Text.UTF8Encoding]::new($false).GetBytes([string]$Change.Text))
+    [IO.File]::SetUnixFileMode($tmp, [IO.UnixFileMode]'UserRead, UserWrite, GroupRead, OtherRead')   # 644
+    [IO.File]::Move($tmp, $path, $true)
+  }
+  finally { if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Force } }
+  Invoke-ApLaunchdReload -Label $ApRunLabel -PlistPath $path
+  @{ Platform = 'macos'; Id = $ApRunLabel }
+}
+
+function Remove-ApSchedule {
+  [CmdletBinding()]
+  param()
+  $uid = Get-MacUid
+  [void](Invoke-MacLaunchctl @('bootout', "gui/$uid/$ApRunLabel"))   # not loaded is fine
+  Remove-Item -LiteralPath (Get-MacRunPlistPath) -Force -ErrorAction SilentlyContinue
+}
+
+# `launchctl print` shows "last exit code = <n>" (older macOS: "last exit status = <n>"); "(never exited)" or no line means it never ran.
+# spike: M8
+function Get-MacLaunchdLastExit([string]$Text) {
+  $m = [regex]::Match($Text, '(?m)^\s*last exit (?:code|status)\s*=\s*(-?\d+)\s*$')
+  if ($m.Success) { [int]$m.Groups[1].Value } else { $null }
+}
+
+function Get-ApSchedulerStatus {
+  [CmdletBinding()]
+  param([Parameter(Mandatory)]$State)
+  $plist = Test-Path -LiteralPath (Get-MacRunPlistPath) -PathType Leaf
+  $print = Get-MacLaunchctlPrint $ApRunLabel
+  $loaded = ($print.ExitCode -eq 0)
+  $paused = if ($State -is [System.Collections.IDictionary]) { $State['paused'] } else { $State.paused }
+  @{
+    Registered = $plist; Loaded = $loaded
+    LastExitStatus = $(if ($loaded) { Get-MacLaunchdLastExit $print.StdOut } else { $null })
+    Paused = [bool]$paused
+  }
+}
+
+# The IANA id from the /etc/localtime link: [TimeZoneInfo]::Local.Id may be an alias (Atlantic/Jan_Mayen for Europe/Berlin).
+function Get-ApLocalTimeZoneId {
+  [CmdletBinding()]
+  [OutputType([string])]
+  param()
+  $r = Invoke-ApExternal -Name 'readlink' -Arguments @('/etc/localtime')
+  if ($r.ExitCode -eq 0 -and $r.StdOut -match 'zoneinfo/(.+?)\s*$') { return $Matches[1] }
+  [TimeZoneInfo]::Local.Id
+}
+
+function Test-ApPlatformConfig {
+  [CmdletBinding()]
+  param([Parameter(Mandatory)][System.Collections.IDictionary]$Config)
+  $findings = [System.Collections.Generic.List[object]]::new()
+  $sched = $Config['schedule']
+  $tz = if ($sched -is [System.Collections.IDictionary]) { $sched['timezone'] } else { $null }
+  if (-not [string]::IsNullOrEmpty([string]$tz)) {
+    $local = Get-ApLocalTimeZoneId
+    $same = ([string]$tz -eq $local)
+    if (-not $same) {
+      $same = try { [TimeZoneInfo]::FindSystemTimeZoneById([string]$tz).HasSameRules([TimeZoneInfo]::Local) } catch { $false }
+    }
+    if (-not $same) {
+      $findings.Add(@{ Level = 'error'; Path = 'schedule.timezone'
+        Message = "launchd runs in the Mac's timezone ($local); set schedule.timezone to it or leave it empty" })
+    }
+  }
+  $findings.ToArray()
+}

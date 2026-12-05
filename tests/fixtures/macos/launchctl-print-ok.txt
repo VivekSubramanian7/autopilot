@@ -1,0 +1,31 @@
+# spike: M8 (hand-written in the documented launchctl print format; replace with a real recording from Task 0)
+gui/501/dev.autopilot.run = {
+	active count = 0
+	path = /Users/agent/Library/LaunchAgents/dev.autopilot.run.plist
+	type = LaunchAgent
+	state = not running
+
+	program = /usr/local/bin/autopilot
+	arguments = {
+		/usr/local/bin/autopilot
+		run
+	}
+
+	stdout path = /Users/agent/.autopilot/logs/launchd.out
+	stderr path = /Users/agent/.autopilot/logs/launchd.err
+	default environment = {
+		PATH => /usr/bin:/bin:/usr/sbin:/sbin
+	}
+
+	environment = {
+		PATH => /usr/local/bin:/opt/homebrew/bin:/Users/agent/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin
+		XPC_SERVICE_NAME => dev.autopilot.run
+	}
+
+	runs = 3
+	last exit code = 0
+
+	properties = {
+		runatload = 0
+	}
+}
